@@ -1,0 +1,58 @@
+# X3 Wrapper
+
+Runs the PlayStation game Tempest X3 on the R36S and similar handhelds, and adds new effects, proper stick control and a soundtrack that writes itself as you play.
+
+![X3 Wrapper](docs/preview.png)
+
+You need your own disc image of the **American** version (SLUS-00283). No game data is included.
+
+## What it adds
+
+- **Looks:** glow, colour trails and backdrops that change with each level. Pick from Neon, Melt, Trippy, Tempest 3000 or the original picture.
+- **Reactions:** shockwaves for the Superzapper, a flash when you lose a life.
+- **Stick control:** the game's hidden analogue mode, spread over the whole stick.
+- **Music:** jungle and rave for the levels and ambient for the menus, composed live by the [GROOVE-36](https://github.com/Znidz/GROOVE-36) sound engine. Mark a tune good or bad and it learns what you like. The original music is a setting away.
+- **Restart Best:** start from any level you have reached, with your best score and most lives from there.
+- **Bullet time:** a second of slow motion when something is about to catch you, then a recharge.
+
+## Install
+
+1. Download [X3-Wrapper-R36S.zip](download/X3-Wrapper-R36S.zip) and unzip it.
+2. Copy `X3 Wrapper.sh` and the `x3wrapper` folder into `roms/ports`.
+3. Put your disc image (`.chd`, or `.bin` and `.cue`) in `x3wrapper/game` or `roms/psx`.
+4. Refresh the game list and start it from Ports.
+
+## Controls
+
+| Button | What it does |
+|---|---|
+| Left stick | Move: the further you push, the faster |
+| D-pad | Move at the original speed |
+| B or R1 | Fire |
+| Y or L2 | Superzapper |
+| A | Jump, once you have the power-up |
+| L1 | Change view |
+| Right stick | Music: left and right for the filter, up for echo |
+| START | Pause |
+| SELECT | Menu |
+| SELECT + up / down | This tune is good / bad |
+| SELECT + L1 / R1 | Change the look |
+| SELECT + START | Quit. Your place is kept |
+
+If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.
+
+## How it works
+
+| File | What it does |
+|---|---|
+| `src/main.c` | Runs the emulator, reads the buttons, watches the game's memory, draws the picture and the menu |
+| `src/shaders.h` | The effects: small programs for the graphics chip |
+| `src/music.c` | The composer: chords, bass, a hook and drums, and what you like |
+| `src/groove/` | GROOVE-36's sound engine, with small additions made by `tools/patch_groove.py` |
+| `tools/listen.c` | Renders the soundtrack to a file on a PC, without the game |
+
+`build.sh` builds the program. The emulator, `core.so` in the download, is PCSX-ReARMed built from its own source: see [CREDITS.md](CREDITS.md).
+
+## Licence
+
+GPL-3.0-or-later. An unofficial fan project, not connected with Atari, Interplay, High Voltage Software or Llamasoft.

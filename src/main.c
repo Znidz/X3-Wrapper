@@ -1,0 +1,454 @@
+/* X3 Wrapper. GPL-3.0-or-later.
+ *
+ * Runs Tempest X3 (your own disc) in the PCSX-ReARMed emulator and draws new effects over it.
+ *
+ * How it works, top to bottom:
+ *   1. The emulator is a separate file (core.so) that we load. Each time we call retro_run() it plays 1/60 second.
+ *   2. It hands back a picture (video_cb), some sound (audio_cb) and asks for the buttons (input_cb).
+ *   3. watch() looks at the picture to see what is going on: lives, score, big flashes.
+ *      follow() reads the game's memory for the rest: level, lives, score, where the enemies are.
+ *   4. draw() sends the picture to the graphics chip, which adds trails, glow, backdrop and shockwaves.
+ *   5. music.c composes and plays the soundtrack on a thread of its own.
+ */
+#include <SDL2/SDL.h>
+#include <SDL2/SDL_opengles2.h>
+#include <dlfcn.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <sys/stat.h>
+#include "libretro.h"
+#include "font.h"
+#include "shaders.h"
+#include "music.h"
+
+#define VERSION "0.2"
+#define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
+static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
+
+/* ---------------------------------------------------------------- settings */
+enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, O_N };
+static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
+#define CUSTOM 5
+static struct opt { const char *key, *name; int v, max; const char **names; } O[O_N] = {
+    { "style", "Look", 2, 5, looks }, { "trails", "Trails", 6, 10 }, { "zoom", "Trail zoom", 3, 10 }, { "colour", "Trail colour shift", 3, 10 },
+    { "glow", "Glow", 5, 10 }, { "backdrop", "Backdrop", 4, 10 }, { "react", "Shockwaves and flashes", 1, 1, onoff }, { "scanlines", "Scanlines", 0, 5 }, { "soft", "Soft blur", 0, 10 },
+    { "music", "Music", 1, 4, musics }, { "musicvol", "Music volume", 7, 10 }, { "effectsvol", "Effects volume", 7, 10 }, { "bullet", "Bullet time", 1, 1, onoff },
+    { "sharp", "Double resolution", 1, 1, onoff }, { "stick", "Stick speed", 6, 10 }, { "curve", "Stick fine control", 5, 10 }, { "reverse", "Reverse stick", 0, 1, onoff },
+    { "swap", "Swap A/B and X/Y", 0, 1, onoff }, { "rumble", "Rumble", 1, 1, onoff }, { "resume", "Resume where I left off", 1, 1, onoff }, { "fps", "Show speed", 1, 1, onoff } };
+static const int preset[CUSTOM][8] = { /* trails zoom colour glow back react scan soft */ {0,0,0,0,0,0,0,0}, {2,0,0,6,0,1,0,0}, {6,3,3,5,4,1,0,0}, {9,6,7,7,8,1,0,0}, {8,2,2,6,3,1,0,9} };
+static void use_look(int l) { O[O_LOOK].v = l; if (l < CUSTOM) for (int i = 0; i < 8; i++) O[O_TRAILS + i].v = preset[l][i]; }
+static void cfg_load(void) { FILE *f = fopen("save/settings.txt", "r"); char k[64]; int v; if (!f) return;
+    while (fscanf(f, "%63s %d", k, &v) == 2) for (int i = 0; i < O_N; i++) if (!strcmp(k, O[i].key)) O[i].v = v < 0 ? 0 : v > O[i].max ? O[i].max : v; fclose(f); }
+static void cfg_save(void) { FILE *f = fopen("save/settings.txt", "w"); if (!f) return; for (int i = 0; i < O_N; i++) fprintf(f, "%s %d\n", O[i].key, O[i].v); fclose(f); }
+
+/* ---------------------------------------------------------------- shared state */
+static int quit, menu, menu_at, opts_dirty = 1, started, xa_off; static char toast[80]; static int toast_t;
+static void say(const char *s) { snprintf(toast, sizeof toast, "%s", s); toast_t = 150; }
+static uint16_t frame[1024 * 512]; static int fw = 320, fh = 240, fresh; static int pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
+
+/* ---------------------------------------------------------------- the emulator core */
+static struct { void *h; void (*init)(void), (*deinit)(void), (*run)(void), (*reset)(void), (*unload)(void); bool (*load)(const struct retro_game_info *);
+    void (*port)(unsigned, unsigned); size_t (*ssize)(void); bool (*ser)(void *, size_t), (*unser)(const void *, size_t); void *(*mem)(unsigned); size_t (*msize)(unsigned);
+    void (*av)(struct retro_system_av_info *); void (*env)(retro_environment_t), (*vid)(retro_video_refresh_t), (*as)(retro_audio_sample_t), (*ab)(retro_audio_sample_batch_t), (*ip)(retro_input_poll_t), (*is)(retro_input_state_t); } K;
+
+static bool env_cb(unsigned c, void *d)
+{
+    switch (c) {
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: pixfmt = *(int *)d; return pixfmt != RETRO_PIXEL_FORMAT_XRGB8888;
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: *(const char **)d = "bios"; return true;
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: *(const char **)d = "save"; return true;
+    case RETRO_ENVIRONMENT_GET_CAN_DUPE: *(bool *)d = true; return true;
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *(bool *)d = opts_dirty; opts_dirty = 0; return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: { struct retro_variable *v = d; static const char *t[][2] = { { "pcsx_rearmed_frameskip_type", "disabled" }, { "pcsx_rearmed_dithering", "disabled" },
+        { "pcsx_rearmed_spu_interpolation", "simple" }, { "pcsx_rearmed_negcon_deadzone", "0" }, { "pcsx_rearmed_negcon_response", "linear" }, { "pcsx_rearmed_bios", "auto" } };
+        if (!v->key) return false;
+        if (!strcmp(v->key, "pcsx_rearmed_neon_enhancement_enable")) { v->value = O[O_SHARP].v ? "enabled" : "disabled"; return true; }
+        if (!strcmp(v->key, "pcsx_rearmed_noxadecoding")) { v->value = xa_off ? "disabled" : "enabled"; return true; }      /* the game's own music (the emulator's wording is back to front) */
+        for (int i = 0; i < COUNT(t); i++) if (!strcmp(v->key, t[i][0])) { v->value = t[i][1]; return true; }
+        v->value = NULL; return false; }
+    }
+    return false;
+}
+static void video_cb(const void *d, unsigned w, unsigned h, size_t pitch)
+{
+    if (!d || w > 1024 || h > 512) return;
+    fw = w; fh = h; fresh = 1;
+    for (unsigned y = 0; y < h; y++) {
+        const uint16_t *s = (const uint16_t *)((const char *)d + y * pitch); uint16_t *o = frame + y * w;
+        if (pixfmt == RETRO_PIXEL_FORMAT_RGB565) memcpy(o, s, w * 2); else for (unsigned x = 0; x < w; x++) o[x] = (s[x] & 0x7fe0) << 1 | (s[x] & 31);
+    }
+}
+
+/* ---------------------------------------------------------------- sound: a ring buffer between the game and the sound card.
+   How full it is also tells the main loop whether to hurry up or wait, which keeps speed right on any screen. */
+#define RING 16384
+static int16_t ring[RING][2]; static SDL_atomic_t rd, wr; static float bass, lowp, bassavg, beat; static int rate = 44100; static SDL_AudioDeviceID adev; static int underruns;
+static int fill(void) { return SDL_AtomicGet(&wr) - SDL_AtomicGet(&rd); }
+static size_t audio_cb(const int16_t *d, size_t n)
+{
+    int w = SDL_AtomicGet(&wr); float pk = 0;
+    for (size_t i = 0; i < n; i++) {
+        float m = (d[i * 2] + d[i * 2 + 1]) * (1 / 65536.f); lowp += (m - lowp) * 0.018f; pk += lowp * lowp;       /* keep only the bass (below ~130 Hz) */
+        if (w - SDL_AtomicGet(&rd) < RING - 1) { ring[w & (RING - 1)][0] = d[i * 2]; ring[w & (RING - 1)][1] = d[i * 2 + 1]; w++; SDL_AtomicSet(&wr, w); }
+    }
+    if (n) bass += (sqrtf(pk / n) - bass) * 0.5f;
+    return n;
+}
+static void sample_cb(int16_t l, int16_t r) { int16_t a[2] = { l, r }; audio_cb(a, 1); }
+static volatile float rate_now = 1;                           /* below 1 in bullet time: sound and music slow down together */
+static void sdl_audio(void *u, Uint8 *s, int len)
+{
+    (void)u; int16_t *o = (int16_t *)s; static double pos; static int16_t la, lb; static float mb[2048 * 2]; int n = len / 4; if (n > 2048) n = 2048;
+    const float rt = rate_now, sv = O[O_SVOL].v * O[O_SVOL].v * .0163f, mv = O[O_MVOL].v * O[O_MVOL].v * .0122f; mus_pull(mb, n, rt);
+    double step = (1.0 + clampf((fill() - 2600) / 2600.f, -1, 1) * 0.006) * rt;                /* stretch time by up to 0.6%, too little to hear */
+    for (int i = 0; i < n; i++) {
+        int r = SDL_AtomicGet(&rd); if (SDL_AtomicGet(&wr) - r < 3) { la = la * 0.98f; lb = lb * 0.98f; if (i == 0 && !menu) underruns++; }
+        else { const int16_t *a = ring[r & (RING - 1)], *b = ring[(r + 1) & (RING - 1)]; la = a[0] + (b[0] - a[0]) * pos; lb = a[1] + (b[1] - a[1]) * pos; pos += step; while (pos >= 1) { pos -= 1; r++; } SDL_AtomicSet(&rd, r); }
+        for (int k = 0; k < 2; k++) { float x = (k ? lb : la) * (1 / 32768.f) * sv + mb[i * 2 + k] * mv; const float y = fabsf(x); if (y > .7f) x = (x < 0 ? -1 : 1) * (.7f + .29f * tanhf((y - .7f) / .29f)); o[i * 2 + k] = x * 32767; }    /* bend the peaks instead of clipping */
+    }
+}
+
+/* ---------------------------------------------------------------- controls */
+enum { B_UP, B_DOWN, B_LEFT, B_RIGHT, B_SOUTH, B_EAST, B_WEST, B_NORTH, B_L1, B_R1, B_L2, B_R2, B_L3, B_SEL, B_START, B_N };
+static int held[B_N], sel_combo; static float axis[4]; static SDL_GameController *gc; static SDL_Joystick *js;
+static uint16_t test_pad; static int test_lx, testing, auto_on, auto_pad;     /* auto_: the wrapper presses buttons itself, for Restart Best */
+static int place(int b) { if (O[O_SWAP].v) { if (b == B_SOUTH) return B_EAST; if (b == B_EAST) return B_SOUTH; if (b == B_WEST) return B_NORTH; if (b == B_NORTH) return B_WEST; } return b; }
+
+/* Tempest X3 has hidden support for the neGcon, a pad you twist. It ignores small twists and is flat out by a quarter turn.
+   So we use only that narrow band, spread over the whole stick, and turn it round to match the D-pad. */
+#define TW_MIN 3300.f
+static int twist(void)
+{
+    if (menu || auto_on) return 0;
+    if (testing) return test_lx;
+    if (held[B_LEFT] != held[B_RIGHT]) return held[B_LEFT] ? 6000 : -6000;                      /* the original D-pad speed */
+    float a = axis[0], m = fabsf(a); if (m < 0.16f) return 0;
+    m = powf(clampf((m - 0.16f) / 0.80f, 0, 1), 1 + O[O_CURVE].v * 0.15f);
+    float t = TW_MIN + m * (1200 + O[O_STICK].v * 350); return (int)((a > 0) == !O[O_REV].v ? -t : t);
+}
+static uint16_t pad_bits(void)
+{
+    if (menu) return 0; if (auto_on) return auto_pad; if (testing) return test_pad;
+    uint16_t p = 0; static const int m[B_N] = { [B_UP] = 4, [B_DOWN] = 5, [B_LEFT] = 6, [B_RIGHT] = 7, [B_SOUTH] = 0, [B_EAST] = 8, [B_WEST] = 1, [B_NORTH] = 9, [B_L1] = 10, [B_R1] = 0, [B_L2] = 1, [B_R2] = 0, [B_L3] = -1, [B_SEL] = -1, [B_START] = 3 };
+    for (int i = 0; i < B_N; i++) if (held[i] && m[i] >= 0 && !(i == B_START && held[B_SEL])) p |= 1 << m[i];
+    if (axis[1] < -0.6f) p |= 1 << 4; if (axis[1] > 0.6f) p |= 1 << 5;
+    return p;
+}
+static void poll_cb(void) {}
+static int16_t input_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
+{
+    if (port) return 0; dev &= RETRO_DEVICE_MASK;
+    if (dev == RETRO_DEVICE_JOYPAD) { uint16_t p = pad_bits(); return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)p : p >> id & 1; }
+    if (dev == RETRO_DEVICE_ANALOG && idx == RETRO_DEVICE_INDEX_ANALOG_LEFT && id == RETRO_DEVICE_ID_ANALOG_X) return twist();
+    return 0;
+}
+static void rumble(int lo, int hi, int ms) { if (O[O_RUMBLE].v && gc) SDL_GameControllerRumble(gc, lo, hi, ms); }
+
+/* ---------------------------------------------------------------- saves */
+static void state_save(const char *f) { size_t n = K.ssize(); void *b = malloc(n); if (K.ser(b, n)) { char t[128]; snprintf(t, sizeof t, "%s.tmp", f); FILE *o = fopen(t, "wb"); if (o) { size_t w = fwrite(b, 1, n, o); if (!fclose(o) && w == n) rename(t, f); } } free(b); }
+static int state_load(const char *f) { FILE *i = fopen(f, "rb"); if (!i) return 0; fseek(i, 0, SEEK_END); long n = ftell(i); rewind(i); void *b = malloc(n > 0 ? n : 1); int ok = n > 0 && fread(b, 1, n, i) == (size_t)n && K.unser(b, n); fclose(i); free(b); return ok; }
+static uint32_t card_sum;
+static uint32_t sum(const uint8_t *p, size_t n) { uint32_t h = 2166136261u; while (n--) h = (h ^ *p++) * 16777619u; return h; }
+static void card_load(void) { size_t n = K.msize(0); uint8_t *m = K.mem(0); if (!m) return; FILE *f = fopen("save/card.srm", "rb"); if (f) { if (fread(m, 1, n, f)) {} fclose(f); } card_sum = sum(m, n); }
+static void card_save(void) { size_t n = K.msize(0); uint8_t *m = K.mem(0); if (!m) return; uint32_t s = sum(m, n); if (s == card_sum) return; card_sum = s; FILE *f = fopen("save/card.srm", "wb"); if (f) { fwrite(m, 1, n, f); fclose(f); } }
+
+/* ---------------------------------------------------------------- watching the game */
+static float ingame, wave_r = 9, wave_a, flash, kick, wave_x = .5f, wave_y = .55f, heat, slow = 1, charge = 1; static int lives = -1, level, playing_, danger, bt_left; static long score;
+static void shock(float a) { wave_r = 0; wave_a = a; }
+static uint16_t px(int x, int y) { return frame[(y * fh / 240) * fw + x * fw / 320]; }
+
+/* Where the American disc keeps things (found by comparing memory with the screen) */
+enum { A_SCORE = 0x99130,       /* one digit in each byte, ones first */ A_NODES = 0x99234, /* chain of everything on the web; the claw comes first */
+       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348 };
+static uint8_t *ram; static int r16(uint32_t a) { return (int16_t)(ram[a] | ram[a + 1] << 8); } static void w16(uint32_t a, int v) { ram[a] = v; ram[a + 1] = v >> 8; } static uint32_t r32(uint32_t a) { return ram[a] | ram[a + 1] << 8 | ram[a + 2] << 16 | (uint32_t)ram[a + 3] << 24; }
+static long get_score(void) { long s = 0; for (int i = 7; i >= 0; i--) s = s * 10 + (ram[A_SCORE + i] < 10 ? ram[A_SCORE + i] : 0); return s; }
+static void set_score(long s) { for (int i = 0; i < 8; i++, s /= 10) ram[A_SCORE + i] = s % 10; }
+
+/* Restart Best, as in TxK: for each level, the best score and the most lives you have ever arrived with */
+#define NLEV 100
+static long best_score[NLEV]; static int best_lives[NLEV], best_top, best_at; static int rs_step = -1, rs_level;
+static void best_load(void) { FILE *f = fopen("save/best.txt", "r"); int l, v; long s; if (!f) return; while (fscanf(f, "%d %ld %d", &l, &s, &v) == 3) if (l >= 1 && l <= NLEV && v > 0 && v < 100) { best_score[l - 1] = s; best_lives[l - 1] = v; if (l - 1 > best_top) best_top = l - 1; } fclose(f); best_at = best_top; }
+static void best_save(void) { FILE *f = fopen("save/best.tmp", "w"); if (!f) return; for (int i = 0; i < NLEV; i++) if (best_lives[i]) fprintf(f, "%d %ld %d\n", i + 1, best_score[i], best_lives[i]); if (!fclose(f)) rename("save/best.tmp", "save/best.txt"); }
+static void best_arrive(void)
+{
+    if (level < 0 || level >= NLEV || lives < 1 || lives > 99) return; int ch = 0; if (!best_lives[level]) ch = 1; if (score > best_score[level]) { best_score[level] = score; ch = 1; } if (lives > best_lives[level]) { best_lives[level] = lives; ch = 1; }
+    if (level > best_top) best_top = level; best_at = best_top; if (ch) best_save();
+}
+/* The first time you reach "select level" we keep a copy of that moment. Restart Best goes back to it, presses fire, and sets the level, score and lives. */
+static struct { void *b; size_t n; } job; static SDL_Thread *jobt;
+static int job_run(void *u) { (void)u; FILE *o = fopen("save/start.tmp", "wb"); if (o) { const size_t w = fwrite(job.b, 1, job.n, o); if (!fclose(o) && w == job.n) rename("save/start.tmp", "save/start.state"); } free(job.b); job.b = 0; return 0; }
+static void start_keep(void) { if (jobt) { SDL_WaitThread(jobt, 0); jobt = 0; } job.n = K.ssize(); job.b = malloc(job.n); if (job.b && K.ser(job.b, job.n)) jobt = SDL_CreateThread(job_run, "save", 0); else { free(job.b); job.b = 0; } }
+static void restart_best(int l) { if (!state_load("save/start.state")) { say("Start a Tempest X game once first"); return; } rs_step = 0; rs_level = l; lives = -1; char s[64]; snprintf(s, sizeof s, "Level %d: %ld points, %d lives", l + 1, best_score[l], best_lives[l] ? best_lives[l] : 3); say(s); }
+static void before_step(void)
+{
+    auto_on = 0; if (rs_step < 0) return; auto_on = 1; auto_pad = rs_step >= 6 && rs_step < 12;
+    if (rs_step >= 4 && rs_step < 14) { w16(A_LEVEL, rs_level); w16(A_LEVEL2, rs_level); }
+    if (rs_step >= 46 && rs_step < 50) { set_score(best_score[rs_level]); w16(A_LIVES, best_lives[rs_level] ? best_lives[rs_level] : 3); w16(A_SELECT, 0); }      /* and no bonus for starting high: it would swell the best scores */
+    if (++rs_step > 52) { rs_step = -1; auto_on = 0; }
+}
+static void follow(int now)                                   /* reads the game's memory, once a step */
+{
+    static int zap = 9, sel, inlev, away, arrived = -1; static long last; static float en; ram = K.mem(RETRO_MEMORY_SYSTEM_RAM); if (!ram) return;
+    const int in = now && ingame > .4f; level = r16(A_LEVEL); const int lv = r16(A_LIVES), z = (int8_t)ram[A_ZAP]; score = get_score();
+    if (r16(A_SELECT) == 1 && !now && ingame < .2f) { started = 1; if (++sel == 40 && r16(A_TYPE) == 4 && rs_step < 0) start_keep(); arrived = -1; } else sel = 0;
+    /* walk the chain: the claw, then enemies and shots */
+    uint32_t n = r32(A_NODES); int claw = -1, cd = 999, near = 0; playing_ = 0;
+    for (int k = 0; k < 80 && n >= 0x80085000u && n < 0x8008a000u; k++) { const uint32_t a = n & 0x1fffff; const int type = r16(a + 8), d = r16(a + 0x1e), ln = r16(a + 0x26);
+        if (!k) { claw = ln; cd = d; playing_ = type >= 12303 && type <= 12310 && cd <= 40; }
+        else if (playing_ && type < 0) { int gap = abs(ln - claw); if (gap > 8) gap = 16 - gap; if ((type == -1 || type == -5 || type == -8) && d <= 41 && gap <= 1) near = 1; if (type == -3 && gap == 0 && d < 62) near = 1; }      /* a flipper on the rim beside you, or a shot about to land */
+        n = r32(a); }
+    playing_ = playing_ && in; danger = near && playing_; away = playing_ ? 0 : away + 1;
+    if (!in) { lives = -1; if (ingame < .05f) { inlev = 0; en = 0; arrived = -1; } }
+    else {
+        if (lives == lv + 1) { if (O[O_REACT].v) { flash = .55f; shock(1.6f); } rumble(0xffff, 0x8000, 350); mus_death(); en *= .3f; inlev = 0; if (testing) printf("life lost: %d\n", lv); }
+        lives = lv; if (score > last) { if (O[O_REACT].v) kick = .30f; en += .07f; } last = score;
+        if (z == zap - 1 && zap <= 1 && z >= -1) { if (O[O_REACT].v) shock(z ? .6f : 1.3f); rumble(0x6000, 0xffff, z ? 90 : 220); mus_zap(); if (testing) printf("superzapper %d\n", z); }
+        if (playing_) { inlev++; if (arrived != level) { arrived = level; inlev = 0; if (r16(A_TYPE) == 4 && rs_step < 0) { best_arrive(); if (testing) printf("level %d: %ld points, %d lives\n", level + 1, score, lives); } } }
+    }
+    zap = z; en *= .9965f; if (en > 1) en = 1; heat = clampf((en + inlev / 2100.f) * .55f, 0, 1);
+    mus_scene(O[O_MUSIC].v && started ? O[O_MUSIC].v : MM_ORIGINAL, !in ? SC_MENU : away > 20 ? SC_WARP : SC_PLAY, level < 0 ? 0 : level, heat);
+    const int xo = O[O_MUSIC].v && started; if (xo != xa_off) { xa_off = xo; opts_dirty = 1; }
+    /* bullet time: about a second when something is on you, then eight seconds to recharge */
+    if (bt_left > 0) { bt_left--; if (!danger && bt_left > 12) bt_left = 12; } else { charge = clampf(charge + 1 / 480.f, 0, 1); if (O[O_BULLET].v && danger && charge >= 1) { bt_left = 32; charge = 0; if (testing) printf("bullet time\n"); } }
+}
+static void watch(void)                                       /* is the score on the screen? that tells play from menus and films */
+{
+    if (!fresh || fw < 256) return;
+    int grey = 0, other = 0, bar = 0;
+    for (int y = 17; y < 31; y++) for (int x = 24; x < 38; x++) { int c = px(x, y), r = c >> 11, g = c >> 6 & 31, b = c & 31; if (r > 12 && abs(r - g) < 5 && abs(g - b) < 6) grey++; }
+    for (int y = 8; y < 14; y++) for (int x = 24; x < 120; x += 2) { int c = px(x, y); if ((c >> 11) > 14 && (c >> 6 & 31) > 14) other++; }
+    for (int x = 40; x < 280; x += 16) { int c = px(x, 50); bar += (c >> 6 & 31) > 22 && (c >> 11) < 9 && (c & 31) < 9; } if (bar > 12) started = 1;      /* the green line of the main menu */
+    int now = grey > 25 && grey < 150 && other < 6; ingame += ((now ? 1 : 0) - ingame) * (now ? .05f : .12f); if (now && ingame > .5f) started = 1;
+    follow(now);
+}
+
+/* ---------------------------------------------------------------- drawing */
+#define GLF(X) X(GLuint,CreateShader,(GLenum)) X(void,ShaderSource,(GLuint,GLsizei,const char*const*,const GLint*)) X(void,CompileShader,(GLuint)) X(void,GetShaderiv,(GLuint,GLenum,GLint*)) X(void,GetShaderInfoLog,(GLuint,GLsizei,GLsizei*,char*)) \
+ X(GLuint,CreateProgram,(void)) X(void,AttachShader,(GLuint,GLuint)) X(void,BindAttribLocation,(GLuint,GLuint,const char*)) X(void,LinkProgram,(GLuint)) X(void,GetProgramiv,(GLuint,GLenum,GLint*)) X(void,UseProgram,(GLuint)) X(GLint,GetUniformLocation,(GLuint,const char*)) \
+ X(void,Uniform1i,(GLint,GLint)) X(void,Uniform1f,(GLint,float)) X(void,Uniform2f,(GLint,float,float)) X(void,Uniform4f,(GLint,float,float,float,float)) X(void,UniformMatrix3fv,(GLint,GLsizei,GLboolean,const float*)) \
+ X(void,GenTextures,(GLsizei,GLuint*)) X(void,BindTexture,(GLenum,GLuint)) X(void,ActiveTexture,(GLenum)) X(void,TexParameteri,(GLenum,GLenum,GLint)) X(void,TexImage2D,(GLenum,GLint,GLint,GLsizei,GLsizei,GLint,GLenum,GLenum,const void*)) X(void,TexSubImage2D,(GLenum,GLint,GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,const void*)) X(void,PixelStorei,(GLenum,GLint)) \
+ X(void,GenFramebuffers,(GLsizei,GLuint*)) X(void,BindFramebuffer,(GLenum,GLuint)) X(void,FramebufferTexture2D,(GLenum,GLenum,GLenum,GLuint,GLint)) X(GLenum,CheckFramebufferStatus,(GLenum)) X(void,Viewport,(GLint,GLint,GLsizei,GLsizei)) X(void,ClearColor,(float,float,float,float)) X(void,Clear,(GLbitfield)) \
+ X(void,VertexAttribPointer,(GLuint,GLint,GLenum,GLboolean,GLsizei,const void*)) X(void,EnableVertexAttribArray,(GLuint)) X(void,DrawArrays,(GLenum,GLint,GLsizei)) X(void,Enable,(GLenum)) X(void,Disable,(GLenum)) X(void,BlendFunc,(GLenum,GLenum)) X(void,ReadPixels,(GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,void*)) X(const GLubyte*,GetString,(GLenum))
+#define X(r,n,a) static r (GL_APIENTRY *g##n) a;
+GLF(X)
+#undef X
+static SDL_Window *win; static SDL_GLContext ctx;
+static GLuint tex_game, tex_font, fb_scr; static int tw, th; static struct { GLuint t, f; int w, h; } fb[7]; enum { F_T0, F_T1, F_G0, F_G1, F_W0, F_W1, F_BACK };
+static GLuint pr_trail[2], pr_bright, pr_blur, pr_back, pr_mix[8], pr_txt;
+
+static GLuint shader(GLenum k, const char *def, const char *src) { const char *s[2] = { def, src }; GLuint h = gCreateShader(k); gShaderSource(h, 2, s, 0); gCompileShader(h); GLint ok; gGetShaderiv(h, GL_COMPILE_STATUS, &ok); if (!ok) { char l[900]; gGetShaderInfoLog(h, 900, 0, l); printf("shader: %s\n", l); } return h; }
+static GLuint prog(const char *vs, const char *def, const char *fs)
+{
+    GLuint p = gCreateProgram(); gAttachShader(p, shader(GL_VERTEX_SHADER, "", vs)); gAttachShader(p, shader(GL_FRAGMENT_SHADER, def, fs)); gBindAttribLocation(p, 0, "p"); gLinkProgram(p);
+    GLint ok; gGetProgramiv(p, GL_LINK_STATUS, &ok); if (!ok) printf("shader link failed\n");
+    gUseProgram(p); static const char *n[] = { "cur", "trail", "glow", "wide", "back", "prev" }; for (int i = 0; i < 6; i++) gUniform1i(gGetUniformLocation(p, n[i]), i); return p;
+}
+static GLuint texture(int w, int h, GLenum f, GLenum ty, const void *d, int smooth)
+{
+    GLuint t; gGenTextures(1, &t); gBindTexture(GL_TEXTURE_2D, t); int q = smooth ? GL_LINEAR : GL_NEAREST;
+    gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, q); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, q); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    gTexImage2D(GL_TEXTURE_2D, 0, f, w, h, 0, f, ty, d); return t;
+}
+static int gl_init(void)
+{
+    SDL_SetHint("SDL_OPENGL_ES_DRIVER", "1");                    /* handhelds have GLES, not desktop OpenGL */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0); SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    win = SDL_CreateWindow("X3 Wrapper", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 640, 480, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | (getenv("X3_WINDOW") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
+    if (!win || !(ctx = SDL_GL_CreateContext(win))) { printf("graphics: %s\n", SDL_GetError()); return 0; }
+#define X(r,n,a) if (!(g##n = (void *)SDL_GL_GetProcAddress("gl" #n))) { printf("graphics: no gl" #n "\n"); return 0; }
+    GLF(X)
+#undef X
+    printf("graphics: %s, %s\n", gGetString(GL_RENDERER), gGetString(GL_VERSION));
+    if (SDL_GL_SetSwapInterval(1)) printf("no screen sync: %s\n", SDL_GetError());
+    SDL_ShowCursor(0); GLint sf = 0; void (GL_APIENTRY *geti)(GLenum, GLint *) = (void *)SDL_GL_GetProcAddress("glGetIntegerv"); if (geti) geti(GL_FRAMEBUFFER_BINDING, &sf); fb_scr = sf;
+    gPixelStorei(GL_UNPACK_ALIGNMENT, 1); tex_font = texture(FW, FH, GL_LUMINANCE, GL_UNSIGNED_BYTE, font_px, 0);
+    static const int sz[7][2] = { { 320, 240 }, { 320, 240 }, { 160, 120 }, { 160, 120 }, { 80, 60 }, { 80, 60 }, { 80, 60 } };
+    for (int i = 0; i < 7; i++) { fb[i].w = sz[i][0]; fb[i].h = sz[i][1]; fb[i].t = texture(sz[i][0], sz[i][1], GL_RGBA, GL_UNSIGNED_BYTE, 0, 1); gGenFramebuffers(1, &fb[i].f); gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f);
+        gFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb[i].t, 0); if (gCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) printf("framebuffer %d incomplete\n", i); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); }
+    pr_trail[0] = prog(VS, "", FS_TRAIL); pr_trail[1] = prog(VS, "#define SOFT\n", FS_TRAIL); pr_bright = prog(VS, "", FS_BRIGHT); pr_blur = prog(VS, "", FS_BLUR); pr_back = prog(VS, "", FS_BACK); pr_txt = prog(VS_TXT, "", FS_TXT);
+    for (int i = 0; i < 8; i++) { char d[80]; snprintf(d, sizeof d, "%s%s%s", i & 1 ? "#define WAVE\n" : "", i & 2 ? "#define SCAN\n" : "", i & 4 ? "#define SOFT\n" : ""); pr_mix[i] = prog(VS, d, FS_MIX); }
+    gEnableVertexAttribArray(0); return 1;
+}
+static GLint U(GLuint p, const char *n) { return gGetUniformLocation(p, n); }
+static void bind(int unit, GLuint t) { gActiveTexture(GL_TEXTURE0 + unit); gBindTexture(GL_TEXTURE_2D, t); }
+static void quad(void) { static const float q[] = { 0, 0, 1, 0, 0, 1, 1, 1 }; gVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, q); gDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
+static void into(int i) { gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f); gViewport(0, 0, fb[i].w, fb[i].h); }
+
+static float vb[2048 * 6][4]; static int vn;
+static void rect(float x, float y, float w, float h, float u, float v, float uw, float vh) { if (vn + 6 > 2048 * 6) return; float p[4][4] = { { x, y, u, v }, { x + w, y, u + uw, v }, { x, y + h, u, v + vh }, { x + w, y + h, u + uw, v + vh } }; static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++, vn++) for (int k = 0; k < 4; k++) vb[vn][k] = k < 2 ? p[o[i]][k] / (k ? 480 : 640) : p[o[i]][k]; }
+static void text_out(float r, float g, float b, float a) { if (!vn) return; gUniform4f(U(pr_txt, "col"), r, g, b, a); gVertexAttribPointer(0, 4, GL_FLOAT, 0, 0, vb); gDrawArrays(GL_TRIANGLES, 0, vn); vn = 0; }
+static void text(float x, float y, const char *s) { for (; *s; s++, x += 10) { int c = *s - 32; if (c > 0 && c < 96) rect(x, y, 10, 20, c % 16 / 16.f, c / 16 / 6.f, 1 / 16.f, 1 / 6.f); } }
+static void box(float x, float y, float w, float h, float r, float g, float b, float a) { rect(x, y, w, h, -1, -1, 0, 0); text_out(r, g, b, a); }
+
+static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit" };
+#define MENU_N (O_N + COUNT(extra))
+#define ROWS 19
+static int menu_row(int i) { return (i + O_N) % MENU_N; }      /* the actions come first, then the settings */
+static double shown_fps, work_ms;
+static void draw_text(void)
+{
+    gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); char s[96];
+    if (menu) {
+        box(60, 10, 520, 460, .01f, .01f, .06f, .86f); box(60, 10, 520, 3, .2f, 1, .5f, 1);
+        text(80, 18, "X3 WRAPPER " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
+        static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1;
+        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = 46 + (k - top) * 21; if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
+            text(80, y, i < O_N ? O[i].name : extra[i - O_N]);
+            if (i == O_N) { snprintf(s, sizeof s, "< LEVEL %d >  %ld  x%d", best_at + 1, best_score[best_at], best_lives[best_at] ? best_lives[best_at] : 3); text(250, y, s); }
+            if (i < O_N) { if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v); text(400, y, s); }
+            text_out(i >= O_N && i < O_N + 3 ? .5f : 1, 1, i >= O_N && i < O_N + 3 ? .7f : 1, k == menu_at ? 1 : .8f); }
+        if (top + ROWS < MENU_N) { text(540, 449, "more"); text_out(1, .8f, .3f, 1); }
+        text(80, 449, "D-pad: change   A: choose   B: back"); text_out(.6f, .7f, 1, 1);
+    }
+    if (O[O_FPS].v && !menu) { snprintf(s, sizeof s, "%.0f FPS %.1fms", shown_fps, work_ms); text(490, 456, s); text_out(1, 1, .3f, .8f); }
+    if (O[O_BULLET].v && !menu && playing_ && charge < 1) { box(270, 470, 100, 4, 1, 1, 1, .15f); box(270, 470, bt_left ? bt_left * 100 / 32.f : charge * 100, 4, .3f, .8f, 1, .7f); }
+    if (toast_t > 0) { toast_t--; float w = strlen(toast) * 10; box(320 - w / 2 - 10, 428, w + 20, 26, 0, 0, 0, .7f * clampf(toast_t / 30.f, 0, 1)); text(320 - w / 2, 431, toast); text_out(1, 1, 1, clampf(toast_t / 30.f, 0, 1)); }
+    gDisable(GL_BLEND);
+}
+static void hue_matrix(float a, float *m) { float c = cosf(a), s = sinf(a), k = (1 - c) / 3, q = s * .57735f; float t[9] = { c + k, k + q, k - q, k - q, c + k, k + q, k + q, k - q, c + k }; memcpy(m, t, sizeof t); }
+static void draw(int stepped)
+{
+    static int cur; static float t, hue; int tr = O[O_TRAILS].v, gl = O[O_GLOW].v, bk = O[O_BACK].v, so = tr && gl ? O[O_SOFT].v : 0; const float soft = so * .1f * ingame; gDisable(GL_BLEND);
+    if (fresh) { bind(0, tex_game); if (!tex_game || tw != fw || th != fh) { tex_game = tex_game ? tex_game : texture(fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame, 1); gTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, fw, fh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); tw = fw; th = fh; }
+        else gTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); fresh = 0; }
+    if (stepped) {
+        t += 1 / 60.f; hue += .0007f; bassavg += (bass - bassavg) * .02f; float b = xa_off ? mus_beat : clampf((bass / (bassavg + .004f) - .9f) * .9f, 0, 1); mus_beat = 0; beat = b > beat ? b : beat * .90f; wave_r += .028f; wave_a *= .965f; flash *= .92f; kick *= .88f;
+        if (tr) { int o = cur; cur ^= 1; into(cur); const GLuint pt = pr_trail[so > 0]; gUseProgram(pt); gUniform1f(U(pt, "soft"), soft); bind(0, tex_game); bind(5, fb[o].t); float m[9]; hue_matrix(O[O_COLOUR].v * .035f, m); float an = O[O_ZOOM].v > 5 ? sinf(t * .4f) * (O[O_ZOOM].v - 5) * .004f : 0;
+            gUniform4f(U(pt, "z"), 1 - O[O_ZOOM].v * .0035f - beat * .004f * (O[O_ZOOM].v > 0), an, .5f, .55f); gUniformMatrix3fv(U(pt, "hue"), 1, 0, m); gUniform1f(U(pt, "keep"), .60f + tr * .034f); quad(); }
+    }
+    if (gl) {
+        into(F_G0); gUseProgram(pr_bright); bind(0, tex_game); gUniform2f(U(pr_bright, "px"), 1.f / 320, 1.f / 240); quad();
+        gUseProgram(pr_blur); GLint px_ = U(pr_blur, "px"); into(F_G1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / 160, 0); quad(); into(F_G0); bind(0, fb[F_G1].t); gUniform2f(px_, 0, 1.f / 120); quad();
+        into(F_W1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / 80, 0); quad(); into(F_W0); bind(0, fb[F_W1].t); gUniform2f(px_, 0, 1.f / 60); quad();
+    }
+    if (bk && ingame > .02f) { into(F_BACK); gUseProgram(pr_back); gUniform1f(U(pr_back, "t"), fmodf(t, 628.318f)); gUniform1f(U(pr_back, "beat"), beat); gUniform1f(U(pr_back, "h"), fmodf(hue + level * .13f, 1)); gUniform1f(U(pr_back, "kind"), level % 5); quad(); }
+    int W, H; SDL_GL_GetDrawableSize(win, &W, &H); int h = H, w = H * 4 / 3; if (w > W) { w = W; h = W * 3 / 4; }
+    gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, W, H); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gViewport((W - w) / 2, (H - h) / 2, w, h);
+    int wv = wave_r < 1.6f && wave_a > .02f; GLuint p = pr_mix[wv | (O[O_SCAN].v ? 2 : 0) | (so ? 4 : 0)]; gUseProgram(p); gUniform2f(U(p, "flip"), 1, 0);
+    bind(1, fb[cur].t); bind(2, fb[F_G0].t); bind(3, fb[F_W0].t); bind(4, fb[F_BACK].t); bind(0, tex_game);
+    float gk = gl * .085f * (.35f + .65f * ingame) * (1 + kick + beat * .35f * (bk > 0)); gUniform4f(U(p, "amt"), tr ? ingame * (.45f + tr * .04f) : 0, gl ? gk : 0, gl ? gk * .8f : 0, bk ? bk * .055f * ingame : 0);
+    gUniform4f(U(p, "fx"), flash, kick * .25f, O[O_SCAN].v * .12f, fw > 400 ? 1 : 0); gUniform4f(U(p, "wave"), wave_x, wave_y, wave_r, wave_a); gUniform2f(U(p, "res"), fw, fh); gUniform1f(U(p, "soft"), soft); gUniform1f(U(p, "slow"), clampf((1 - slow) * 1.8f, 0, 1)); quad();
+    draw_text();
+}
+
+/* ---------------------------------------------------------------- menu */
+static void rate_tune(int good)
+{
+    if (!xa_off) { say("Only for the generated music"); return; } if (good && mus_mark) { say("Already marked good"); return; }
+    mus_rate(good); say(good ? "Good: kept for this level, more like it to come" : "Bad: skipped, fewer like it from now on");
+}
+static void menu_do(int b)
+{
+    if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N;
+    if (b == B_SOUTH || b == B_START) { menu = 0; cfg_save(); }
+    const int it = menu_row(menu_at); int d = b == B_LEFT ? -1 : b == B_RIGHT || b == B_EAST ? 1 : 0;
+    if (it == O_N && (b == B_LEFT || b == B_RIGHT)) best_at = (best_at + d + best_top + 1) % (best_top + 1);
+    if (d && it < O_N) { struct opt *o = &O[it]; int n = o->max + 1; if (it == O_LOOK) use_look((o->v + d + n) % n); else { o->v = o->names ? (o->v + d + n) % n : o->v + d < 0 ? 0 : o->v + d > o->max ? o->max : o->v + d; if (it >= O_TRAILS && it <= O_SOFT) O[O_LOOK].v = CUSTOM; } if (it == O_SHARP) opts_dirty = 1; }
+    if (b == B_EAST && (it == O_N + 1 || it == O_N + 2)) { rate_tune(it == O_N + 1); return; }
+    if (b == B_EAST && it >= O_N) { menu = 0; cfg_save(); switch (it - O_N) { case 0: restart_best(best_at); break; case 3: state_save("save/place.state"); say("Place saved"); break; case 4: say(state_load("save/place.state") ? "Back to your saved place" : "Nothing saved yet"); lives = -1; break; case 5: K.reset(); started = 0; lives = -1; say("Restarted"); break; case 6: quit = 1; } }
+}
+static void button(int raw, int down)
+{
+    if (raw < 0) return; int b = place(raw); if (held[b] == down) return; held[b] = down;
+    if (b == B_SEL) { if (down) sel_combo = 0; else if (!sel_combo) { menu = !menu; if (!menu) cfg_save(); } return; }
+    if (down && held[B_SEL]) { sel_combo = 1; if (b == B_START) quit = 1; if (b == B_UP) rate_tune(1); if (b == B_DOWN) rate_tune(0); if (b == B_R1 || b == B_L1) { use_look((O[O_LOOK].v % CUSTOM + (b == B_R1 ? 1 : CUSTOM - 1)) % CUSTOM); char s[40]; snprintf(s, sizeof s, "Look: %s", looks[O[O_LOOK].v]); say(s); cfg_save(); } return; }
+    if (down && menu) menu_do(b);
+}
+static int gc_btn(int b) { switch (b) { case SDL_CONTROLLER_BUTTON_DPAD_UP: return B_UP; case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return B_DOWN; case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return B_LEFT; case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return B_RIGHT;
+    case SDL_CONTROLLER_BUTTON_A: return B_SOUTH; case SDL_CONTROLLER_BUTTON_B: return B_EAST; case SDL_CONTROLLER_BUTTON_X: return B_WEST; case SDL_CONTROLLER_BUTTON_Y: return B_NORTH; case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return B_L1; case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return B_R1;
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return B_L3; case SDL_CONTROLLER_BUTTON_BACK: return B_SEL; case SDL_CONTROLLER_BUTTON_START: return B_START; } return -1; }
+static int js_btn(int b) { static const int m[] = { B_SOUTH, B_EAST, B_NORTH, B_WEST, B_L1, B_R1, B_L2, B_R2, B_UP, B_DOWN, B_LEFT, B_RIGHT, B_SEL, B_START }; return b < COUNT(m) ? m[b] : -1; }
+static int key_btn(int k) { switch (k) { case SDLK_UP: return B_UP; case SDLK_DOWN: return B_DOWN; case SDLK_LEFT: return B_LEFT; case SDLK_RIGHT: return B_RIGHT; case SDLK_z: return B_SOUTH; case SDLK_x: return B_EAST; case SDLK_a: return B_WEST; case SDLK_s: return B_NORTH; case SDLK_q: return B_L1; case SDLK_w: return B_R1; case SDLK_BACKSPACE: return B_SEL; case SDLK_RETURN: return B_START; } return -1; }
+static void events(void)
+{
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) switch (e.type) {
+        case SDL_QUIT: quit = 1; break;
+        case SDL_CONTROLLERDEVICEADDED: case SDL_JOYDEVICEADDED: { int i = e.jdevice.which; if (SDL_IsGameController(i)) { if (!gc && (gc = SDL_GameControllerOpen(i))) printf("controller: %s\n", SDL_GameControllerName(gc)); } else if (!js && (js = SDL_JoystickOpen(i))) printf("joystick without a mapping: %s\n", SDL_JoystickName(js)); break; }
+        case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: button(gc_btn(e.cbutton.button), e.type == SDL_CONTROLLERBUTTONDOWN); break;
+        case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP: if (!gc) button(js_btn(e.jbutton.button), e.type == SDL_JOYBUTTONDOWN); break;
+        case SDL_CONTROLLERAXISMOTION: { float v = e.caxis.value / 32767.f; if (e.caxis.axis < 4) axis[e.caxis.axis] = v; else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) button(B_L2, v > .4f); else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) button(B_R2, v > .4f); break; }
+        case SDL_JOYAXISMOTION: if (!gc && e.jaxis.axis < 4) axis[e.jaxis.axis] = e.jaxis.value / 32767.f; break;
+        case SDL_KEYDOWN: case SDL_KEYUP: if (!e.key.repeat) button(key_btn(e.key.keysym.sym), e.type == SDL_KEYDOWN); break;
+    }
+}
+
+/* ---------------------------------------------------------------- start up */
+static int find_in(const char *dir, char *out, size_t n)
+{
+    static const char *ext[] = { ".chd", ".cue", ".pbp", ".bin", ".img", ".iso" }; DIR *d = opendir(dir); if (!d) return 0; struct dirent *e; int best = 99;
+    while ((e = readdir(d))) { const char *s = e->d_name; if (!strcasestr(s, "tempest") || s[0] == '.') continue; const char *x = strrchr(s, '.'); if (!x) continue; for (int i = 0; i < COUNT(ext); i++) if (!strcasecmp(x, ext[i]) && i < best) { best = i; snprintf(out, n, "%s/%s", dir, s); } }
+    closedir(d); return best < 99;
+}
+static int find_game(char *out, size_t n)
+{
+    const char *d[] = { "game", "../../psx", "/userdata/roms/psx", "/roms/psx", "/roms2/psx", "/storage/roms/psx", "/mnt/mmc/ROMS/PS" };
+    for (int i = 0; i < COUNT(d); i++) if (find_in(d[i], out, n)) return 1;
+    DIR *p = opendir("../../psx"); if (!p) p = opendir("/userdata/roms/psx"); if (!p) return 0; struct dirent *e; char s[512]; int ok = 0;       /* one folder down too */
+    while (!ok && (e = readdir(p))) if (strcasestr(e->d_name, "tempest")) { snprintf(s, sizeof s, "../../psx/%s", e->d_name); ok = find_in(s, out, n); if (!ok) { snprintf(s, sizeof s, "/userdata/roms/psx/%s", e->d_name); ok = find_in(s, out, n); } } closedir(p); return ok;
+}
+static int core_load(const char *game)
+{
+    if (!(K.h = dlopen("./core.so", RTLD_NOW))) { printf("emulator: %s\n", dlerror()); return 0; }
+#define S(f, n) if (!(*(void **)&K.f = dlsym(K.h, "retro_" n))) { printf("emulator: no retro_" n "\n"); return 0; }
+    S(init, "init") S(deinit, "deinit") S(run, "run") S(reset, "reset") S(unload, "unload_game") S(load, "load_game") S(port, "set_controller_port_device") S(ssize, "serialize_size") S(ser, "serialize") S(unser, "unserialize") S(mem, "get_memory_data") S(msize, "get_memory_size")
+    S(av, "get_system_av_info") S(env, "set_environment") S(vid, "set_video_refresh") S(as, "set_audio_sample") S(ab, "set_audio_sample_batch") S(ip, "set_input_poll") S(is, "set_input_state")
+    K.env(env_cb); K.vid(video_cb); K.as(sample_cb); K.ab(audio_cb); K.ip(poll_cb); K.is(input_cb); K.init(); struct retro_game_info g = { .path = game };
+    if (!K.load(&g)) { printf("the emulator could not open %s\n", game); return 0; }
+    K.port(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2)); struct retro_system_av_info av; K.av(&av); rate = (int)av.timing.sample_rate; printf("game: %s, %.3f fps, sound %d Hz\n", game, av.timing.fps, rate); return 1;
+}
+static void message(const char *a, const char *b, const char *c)       /* a screen that says what is wrong, instead of just closing */
+{
+    for (int i = 0; i < 1200 && !quit; i++) { events(); for (int k = 0; k < B_N; k++) if (held[k]) quit = 1; menu = 0; gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); int W, H; SDL_GL_GetDrawableSize(win, &W, &H); gViewport(0, 0, W, H); gClearColor(.02f, 0, .08f, 1); gClear(GL_COLOR_BUFFER_BIT);
+        gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); text(40, 160, a); text_out(.3f, 1, .6f, 1); text(40, 200, b); text(40, 225, c); text(40, 300, "Press any button to close"); text_out(1, 1, 1, 1); SDL_GL_SwapWindow(win); SDL_Delay(15); }
+}
+static void shot(const char *f) { int W, H; SDL_GL_GetDrawableSize(win, &W, &H); uint8_t *b = malloc(W * H * 4); gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, b); FILE *o = fopen(f, "wb"); fprintf(o, "P6 %d %d 255\n", W, H); for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(b + (y * W + x) * 4, 1, 3, o); fclose(o); free(b); }
+
+/* For testing on a PC: X3_TEST=frames plays by itself, with a picture in shots/ every X3_EVERY frames */
+static void test_play(int f) { testing = 1; test_pad = 0; test_lx = 0; if (f < 900) return; if (f < 1900) { if (f % 60 < 6) test_pad = 1; else if (f < 1500 && f % 60 >= 30 && f % 60 < 36) test_pad = 8; return; }
+    if (f % 8 < 6) test_pad |= 1; test_lx = f / 45 % 4 < 2 ? 5200 : -5200; if (f % 700 < 4) test_pad |= 2; }
+
+int main(void)
+{
+    setvbuf(stdout, 0, _IOLBF, 0); printf("X3 Wrapper " VERSION "\n"); mkdir("save", 0777); cfg_load(); if (O[O_LOOK].v < CUSTOM) use_look(O[O_LOOK].v);
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { printf("SDL: %s\n", SDL_GetError()); if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) return 1; }
+    if (!gl_init()) return 1;
+    char game[600]; if (!find_game(game, sizeof game)) { message("TEMPEST X3 DISC NOT FOUND", "Put your disc image (.chd, or .cue and .bin)", "in the x3wrapper/game folder or roms/psx."); return 1; }
+    if (!core_load(game)) { message("THE GAME WOULD NOT START", "See log.txt in the x3wrapper folder.", ""); return 1; }
+    best_load(); card_load(); if (!mus_start("music")) printf("music: files missing in the music folder; the game's own is used\n");
+    SDL_AudioSpec want = { .freq = rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512, .callback = sdl_audio }, got; adev = SDL_OpenAudioDevice(0, 0, &want, &got, 0); if (!adev) printf("sound: %s\n", SDL_GetError());
+    int tests = getenv("X3_TEST") ? atoi(getenv("X3_TEST")) : 0, every = getenv("X3_EVERY") ? atoi(getenv("X3_EVERY")) : 300, f = 0, nf = 0, ns = 0; double worst = 0, wsum = 0; const double hz = SDL_GetPerformanceFrequency(); Uint64 t0 = SDL_GetPerformanceCounter(), t_log = t0; double nextf = t0;
+    if (!tests && O[O_RESUME].v) { K.run(); K.run(); if (state_load("save/resume.state")) say("Welcome back - SELECT for the menu"); else say("SELECT for the menu"); }
+    if (getenv("X3_LOAD")) { K.run(); K.run(); state_load(getenv("X3_LOAD")); }
+    while (!quit) {
+        events(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
+        if (!menu) {
+            /* one step per screen refresh; an extra one if the sound is running dry (slow drawing or a slow screen); none if it is too full (a fast screen) */
+            int n = 1; if (adev && !tests) { if (fill() > 5200) n = 0; else if (fill() < 1100 && f > 30) n = 2; }
+            /* bullet time: let the game step less often than the screen; the sound is slowed to match */
+            static float acc; slow += ((bt_left > 0 ? .42f : 1) - slow) * .22f; if (slow > .985f) slow = 1; rate_now = slow; acc += slow; if (n == 1 && slow < 1) n = acc >= 1; if (acc >= 1) acc -= 1; if (acc > 1) acc = 0;
+            const float dx = fabsf(axis[2]) < .2f ? 0 : axis[2], dy = fabsf(axis[3]) < .2f ? 0 : axis[3]; mus_stick(dx, dy);
+            for (; steps < n; steps++, f++) { if (tests) test_play(f); before_step(); K.run(); watch(); }
+            if (adev && f == 6) SDL_PauseAudioDevice(adev, 0);
+            if (f % 600 == 599) card_save();
+        }
+        ns += steps; draw(steps > 0); double ms = (SDL_GetPerformanceCounter() - a) * 1000 / hz; wsum += ms; if (ms > worst) worst = ms;
+        if (tests && getenv("X3_BEST") && f == tests / 2 && rs_step < 0) { best_at = best_top; restart_best(best_at); }
+        if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; menu_at = 2; draw(0); shot("shots/menu.ppm"); menu = 0; }
+        if (tests && f % every == 0) { char s[64]; snprintf(s, sizeof s, "shots/%05d.ppm", f); shot(s); }
+        if (tests && f >= tests) break;
+        SDL_GL_SwapWindow(win);
+        if (!tests) { Uint64 now = SDL_GetPerformanceCounter(); nextf += hz / (adev ? 61 : 60); if (nextf < now - hz / 10) nextf = now; else if (now < nextf - hz / 500) SDL_Delay((Uint32)((nextf - now) * 1000 / hz)); }     /* only matters if the screen does not make us wait */
+        nf++; Uint64 now = SDL_GetPerformanceCounter(); double el = (now - t0) / hz; if (el >= 1) { shown_fps = nf / el; work_ms = wsum / nf;
+            /* keep 60: if we have had to skip drawing for four seconds running, drop the costliest option */
+            static int late; late = !menu && !tests && f > 900 && nf < ns - 3 ? late + 1 : 0;
+            if (late >= 4) { late = 0; if (O[O_SHARP].v) { O[O_SHARP].v = 0; opts_dirty = 1; say("Double resolution off, to keep 60 FPS"); } else if (O[O_TRAILS].v) { O[O_TRAILS].v = 0; O[O_LOOK].v = CUSTOM; say("Trails off, to keep 60 FPS"); } }
+            if ((now - t_log) / hz > 10) { printf("%.1f fps, game steps %.1f/s, work %.1f ms, worst %.1f ms, sound gaps %d, music %.0f%% gaps %d, look %d, x2 %d\n", shown_fps, ns / el, work_ms, worst, underruns, mus_cost, mus_gaps, O[O_LOOK].v, O[O_SHARP].v); worst = 0; t_log = now; } nf = ns = 0; wsum = 0; t0 = now; }
+    }
+    if (adev) SDL_CloseAudioDevice(adev); mus_stop(); if (jobt) SDL_WaitThread(jobt, 0); if (!tests) { cfg_save(); state_save("save/resume.state"); } card_save(); K.unload(); K.deinit(); SDL_Quit(); printf("bye\n"); return 0;
+}

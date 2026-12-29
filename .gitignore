@@ -1,0 +1,9 @@
+x3wrapper
+*.bin
+*.cue
+*.chd
+*.iso
+*.7z
+*.state
+*.srm
+save/

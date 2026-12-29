@@ -8,3 +8,9 @@
   - Jungle breaks (`music/kits/JUNGLE BREAKS`): original patterns made for GROOVE-36, played on the AVL Drumkits 1.1 by Glen MacArthur. CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/
 - `src/libretro.h`: the RetroArch team, MIT.
 - Menu lettering: DejaVu Sans Mono Bold, free licence, https://dejavu-fonts.github.io
+
+In the Android version as well:
+
+- **PCSX-ReARMed** with one small change, `patches/pcsx-prims-hook.patch`, that shows each shape to the wrapper before it is drawn.
+- **SDL 2.30.10**: Sam Lantinga and others, zlib licence. https://github.com/libsdl-org/SDL
+- **7-Zip decoder** (LZMA SDK 24.09): Igor Pavlov, public domain. https://github.com/ip7z/7zip

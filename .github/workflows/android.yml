@@ -24,8 +24,8 @@ jobs:
             keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$KS_PASS" > /dev/null || { echo "::error::The key does not open: check both secrets"; exit 1; }
             echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"; echo "KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
           else echo "No secrets: a throwaway key, so a new version will not install over an old one."; fi
-      - name: Build
-        run: ABIS="arm64-v8a x86_64" VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh
+      - name: Build a test version (also for the emulator)
+        run: DEBUG=1 ABIS="arm64-v8a x86_64" VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh
       - name: Let the emulator use the hardware
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -38,11 +38,6 @@ jobs:
           target: google_apis
           profile: pixel_6
           script: bash android/try.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: emulator-pictures
-          path: shots
       - name: The phone version alone (64-bit ARM)
         run: ABIS=arm64-v8a VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh; unzip -l build/X3-Wrapper.apk | grep -iE '\.(bin|cue|chd|iso|7z|state|srm)$' && exit 1 || true
       - uses: actions/upload-artifact@v4
@@ -50,3 +45,14 @@ jobs:
           name: X3-Wrapper-apk
           path: build/X3-Wrapper.apk
           if-no-files-found: error
+      - name: Put it on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/main.c)
+          gh release delete android --cleanup-tag --yes || true
+          gh release create android build/X3-Wrapper.apk --prerelease --target "$GITHUB_SHA" --title "X3 Wrapper for Android $V (test version)" --notes "Android 7 or later, 64-bit ARM (nearly every phone since 2017). Tilt to steer, touch to fire, tap twice quickly to jump.
+
+          No game is included: the app asks for your own disc image of the American Tempest X3 (.chd, .7z, .zip, or .bin with .cue). How to play is in the [README](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}#android).
+
+          Built from commit ${GITHUB_SHA::7}. Each new build replaces this one."

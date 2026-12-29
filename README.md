@@ -41,6 +41,31 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 
 If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.
 
+## Android
+
+![The phone version: the web fills an upright screen](docs/android.jpg)
+
+A test version for phones: Android 7 or later, 64-bit ARM. Download `X3-Wrapper.apk` from the [Android release](https://github.com/Znidz/X3-Wrapper/releases/tag/android) and open it on the phone. It asks for your disc image the first time: `.chd`, `.7z`, `.zip`, or `.bin` with its `.cue`.
+
+| On the phone | What it does |
+|---|---|
+| Tilt left and right | Steer |
+| Finger on the screen | Fire, for as long as it is down |
+| Two quick taps | Jump, once you have the power-up |
+| AUTO | Autofire on or off |
+| ZAP | Superzapper |
+| Three lines, or Back | Menu. The game waits |
+| In the game's own menus | Swipe to move, tap to choose |
+
+In the menu:
+
+- **Phone held**: UPRIGHT or SIDEWAYS.
+- **Picture**: FILL + STRETCH makes the web as big as the screen allows, FILL keeps its shape, WHOLE shows the game's picture as it was.
+- **Tilt sensitivity**, **Tilt dead zone** and **Reverse tilt**.
+- **FlipPad mode**: for an 8BitDo FlipPad. The game stays above the pad and the pad's buttons play. It turns on by itself if the pad gives its name. **FlipPad edge** moves the picture's lower edge by up to 6 mm.
+
+`android/build.sh` builds it, and GitHub Actions does so at each change (`.github/workflows/android.yml`).
+
 ## How it works
 
 | File | What it does |

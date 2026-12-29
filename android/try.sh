@@ -1,8 +1,34 @@
 #!/bin/bash
-# Starts the app in the emulator, taps about, takes pictures and looks for a crash. There is no disc there, so it only gets as far as asking for one.
-set -x; mkdir -p shots; P=com.znidz.x3wrapper; adb install -r build/X3-Wrapper.apk || exit 1; adb logcat -c
-adb shell am start -W -n $P/.X3Activity; sleep 12; adb exec-out screencap -p > shots/1-start.png; adb shell pidof $P > shots/pid.txt || BAD=1
-adb shell wm size; SZ=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${SZ%x*}; H=${SZ#*x}
-adb shell input tap $((W/2)) $((H*60/100)); sleep 5; adb exec-out screencap -p > shots/2-picker.png; adb shell input keyevent BACK; sleep 4; adb exec-out screencap -p > shots/3-back.png
-printf 'this is not a disc' > /tmp/x.bin; adb shell run-as $P true; adb shell input keyevent HOME; sleep 3; adb shell am start -W -n $P/.X3Activity; sleep 5; adb exec-out screencap -p > shots/4-again.png
-adb shell pidof $P || BAD=1; adb logcat -d > shots/log.txt; grep -E "FATAL|SIGSEGV|SIGABRT|UnsatisfiedLink|AndroidRuntime: |SDL/APP" shots/log.txt | tail -60; [ -z "$BAD" ]
+# Tries the app in the emulator, first the x86 libraries, then the ARM ones (Android translates them): starts it, picks our own test disc
+# through Android's file picker, lets it run, leaves and comes back. Fails if the app is not running at the end.
+mkdir -p shots; P=com.znidz.x3wrapper; BAD=0; pip3 install -q --break-system-packages pillow 2>/dev/null
+snap() { adb exec-out screencap -p > "shots/$A-$1.png"; }
+tap_text() { for t in 1 2 3; do adb shell uiautomator dump /sdcard/u.xml > /dev/null 2>&1; adb shell cat /sdcard/u.xml > /tmp/u.xml; B=$(python3 - "$1" <<'PY'
+import re,sys
+for n in re.findall(r'<node [^>]*>',open('/tmp/u.xml',errors='ignore').read()):
+    if re.search(r'(text|content-desc)="[^"]*'+sys.argv[1],n):
+        x=[int(v) for v in re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',n).groups()]; print((x[0]+x[2])//2,(x[1]+x[3])//2); break
+PY
+); [ -n "$B" ] && { adb shell input tap $B; echo "tapped $1 at $B"; return 0; }; sleep 2; done; echo "no $1 on the screen"; return 1; }
+python3 tools/testdisc.py /tmp/testdisc; (cd /tmp && zip -q testdisc.zip testdisc.bin testdisc.cue); adb push /tmp/testdisc.zip /sdcard/Download/ > /dev/null; adb shell content call --method scan_volume --uri content://media --arg external_primary > /dev/null 2>&1
+adb shell settings put secure immersive_mode_confirmations confirmed
+for A in x86_64 arm64-v8a; do
+  adb uninstall $P > /dev/null 2>&1; adb install --abi $A build/X3-Wrapper.apk || { echo "$A does not install"; BAD=1; continue; }
+  adb logcat -c; adb shell am start -W -n $P/.X3Activity | grep -E "Status|TotalTime"; sleep 9; snap 1; SZ=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${SZ%x*}; H=${SZ#*x}
+  adb shell input tap $((W/2)) $((H*60/100)); sleep 5; tap_text testdisc.zip || { tap_text "Show roots"; sleep 2; tap_text Downloads; sleep 2; tap_text testdisc.zip; }; snap 2; sleep 9; snap 3
+  adb shell input keyevent HOME; sleep 3; adb shell am start -W -n $P/.X3Activity > /dev/null; sleep 4; snap 4                             # it must have saved, and show the menu
+  adb shell input tap $((W*92/100)) $((H*3/100)); sleep 3; snap 5
+  adb shell run-as $P ls -la files files/game files/save; adb shell pidof $P > /dev/null && echo "$A: still running" || { echo "$A: NOT RUNNING"; BAD=1; }
+  adb logcat -d > shots/log-$A.txt; grep -E " F |FATAL|UnsatisfiedLink|AndroidRuntime: |SDL/APP|backtrace|#0[0-9] pc" shots/log-$A.txt | cut -c20-220 | tail -50
+done
+python3 - <<'PY'                                                                    # the pictures, small, into the log
+import glob,base64,io
+from PIL import Image
+f=sorted(glob.glob('shots/*.png')); o=Image.new('RGB',(len(f)*204,444))
+for i,k in enumerate(f):
+    try: o.paste(Image.open(k).convert('RGB').resize((200,444)),(i*204,0))
+    except Exception as e: print(k,e)
+b=io.BytesIO(); o.save(b,'JPEG',quality=55); s=base64.b64encode(b.getvalue()).decode()
+for i in range(0,len(s),4000): print('PIC',s[i:i+4000])
+PY
+exit $BAD

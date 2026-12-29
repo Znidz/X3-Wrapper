@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds build/X3-Wrapper.apk. Needs the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME), a JDK, git and curl. No Gradle.
 #   ABIS="arm64-v8a x86_64"     also the x86_64 libraries, for the emulator on a PC
+#   DEBUG=1                     lets adb put files into the app's own folder (android/try.sh)
 #   KEYSTORE_FILE, KEYSTORE_PASS, KEYSTORE_ALIAS     the signing key; without them a throwaway one is made
 set -e; cd "$(dirname "$0")/.."; ROOT=$PWD; OUT=$ROOT/build/android; DEPS=$ROOT/build/deps; ABIS=${ABIS:-arm64-v8a}
 SDL_VERSION=2.30.10; SEVENZIP_VERSION=24.09; CORE=e18c57469424764a191275868fa292da5899cb42
@@ -24,7 +25,7 @@ javac -nowarn -source 8 -target 8 -Xlint:-options -classpath "$JAR" -d "$OUT/cla
 # 4. the package: music samples go in as assets, with a list of them
 cp -r "$ROOT/music/kits" "$OUT/assets/music/"; (cd "$OUT/assets/music" && find kits -type f | sort > files.txt)
 VERSION=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' "$ROOT/src/main.c"); sed "s/versionCode=\"[0-9]*\"/versionCode=\"${VERSION_CODE:-1}\"/; s/versionName=\"[^\"]*\"/versionName=\"$VERSION\"/" "$ROOT/android/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
-rm -f "$OUT/un.apk" "$OUT/al.apk"; "$BT/aapt" package -f -M "$OUT/AndroidManifest.xml" -S "$ROOT/android/res" -A "$OUT/assets" -I "$JAR" -F "$OUT/un.apk"
+rm -f "$OUT/un.apk" "$OUT/al.apk"; "$BT/aapt" package -f ${DEBUG:+--debug-mode} -M "$OUT/AndroidManifest.xml" -S "$ROOT/android/res" -A "$OUT/assets" -I "$JAR" -F "$OUT/un.apk"
 (cd "$OUT/dex" && "$BT/aapt" add "$OUT/un.apk" classes.dex > /dev/null); (cd "$OUT" && for a in $ABIS; do for l in SDL2 retro main; do "$BT/aapt" add un.apk lib/$a/lib$l.so > /dev/null; done; done)
 "$BT/zipalign" -f -p 4 "$OUT/un.apk" "$OUT/al.apk"
 if [ -z "$KEYSTORE_FILE" ]; then KEYSTORE_FILE=$OUT/throwaway.keystore; KEYSTORE_PASS=throwaway; echo "signing with a throwaway key"; [ -f "$KEYSTORE_FILE" ] || keytool -genkeypair -keystore "$KEYSTORE_FILE" -storepass throwaway -keypass throwaway -alias x3 -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=X3 Wrapper" 2> /dev/null; fi

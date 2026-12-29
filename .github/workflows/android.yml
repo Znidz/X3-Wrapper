@@ -20,9 +20,15 @@ jobs:
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
           if [ -n "$KS_B64" ]; then
-            printf '%s\n' "$KS_B64" | tr -d ' \t\r"' | awk 'length > length(best) { best = $0 } END { print best }' | base64 -d > "$RUNNER_TEMP/release.keystore"
-            keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$KS_PASS" > /dev/null || { echo "::error::The key does not open: check both secrets"; exit 1; }
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"; echo "KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
+            # either secret may be the value alone or the whole secrets file pasted: the key is the longest line, the password whichever line opens it
+            printf '%s\n' "$KS_B64" | tr -d ' \t\r"' | awk 'length > length(best) { best = $0 } END { print best }' | base64 -d > "$RUNNER_TEMP/release.keystore" 2>/dev/null || { echo "::error::ANDROID_KEYSTORE_B64 is not the key: paste the long line again, all of it"; exit 1; }
+            PASS=""
+            for c in $(printf '%s\n%s\n' "$KS_PASS" "$KS_B64" | tr -d '\r"' | awk 'NF == 1 && length($1) <= 64 { print $1 }'); do
+              if keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$c" > /dev/null 2>&1; then PASS=$c; break; fi
+            done
+            [ -n "$PASS" ] || { echo "::error::The key does not open with ANDROID_KEYSTORE_PASS: check both secrets"; exit 1; }
+            echo "::add-mask::$PASS"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"; echo "KEYSTORE_PASS=$PASS" >> "$GITHUB_ENV"; echo "Signed with your own key."
           else echo "No secrets: a throwaway key, so a new version will not install over an old one."; fi
       - name: Build a test version (also for the emulator)
         run: DEBUG=1 ABIS="arm64-v8a x86_64" VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh

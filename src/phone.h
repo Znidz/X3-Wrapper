@@ -21,6 +21,7 @@ static void java_do(const char *fn, int n, int arg) { (void)fn; (void)n; (void)a
 /* ---- 1. the game's shapes. A shape is a list of 32-bit words: the first says what it is, others are places (x in the low half, y in the high half) */
 static struct { int digit, paused, words, x0, x1, y0, y1, lines; } P0, P1;      /* being counted; the last frame's */
 static float bx0 = 0, bx1 = 320, by0 = 0, by1 = 240;                            /* the part of the game's scene we enlarge to fill its picture: the web, with a margin */
+static float ub[4][4] = { { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 } }; static int shown_lag = 2;      /* the part used for the last few pictures: what we see now was drawn shown_lag steps ago */
 static float txt_x = 160, txt_y = 120, txt_kx = 1, txt_ky = 1; static int lift; /* where messages go, and their size */
 static const uint8_t plen[256] = { [0x02] = 2, [0x20] = 3, 3, 3, 3, 6, 6, 6, 6, 4, 4, 4, 4, 8, 8, 8, 8, 5, 5, 5, 5, 8, 8, 8, 8, 7, 7, 7, 7, 11, 11, 11, 11, 2, 2, 2, 2, 2, 2, 2, 2, [0x50] = 3, 3, 3, 3, 3, 3, 3, 3,
     [0x60] = 2, 2, 2, 2, 3, 3, 3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2 };        /* how many more words each command has */
@@ -53,7 +54,7 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         i += l;
     }
 }
-static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; }
+static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
 static void prims_end(void) { P1 = P0; lift = phone && P1.digit; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
@@ -83,10 +84,9 @@ static void view(int stepped)
     if (stepped) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; bx0 += (x0 - bx0) * (x0 < bx0 ? r : q); bx1 += (x1 - bx1) * (x1 > bx1 ? r : q); by0 += (y0 - by0) * (y0 < by0 ? r : q); by1 += (y1 - by1) * (y1 > by1 ? r : q); }
     /* the room for the web, in pixels */
     const int touchy = !flippad(); float ry = in_t * un, rh = H - ry; if (play) { if (land) { rh = H; ry = 0; } else { ry = (in_t + 78) * un; rh = H - ry - (touchy ? 74 : 4) * un; } }
-    /* pixels for each step of the game's scene, across and down */
-    const float bw = bx1 - bx0, bh = by1 - by0; float sx = W / bw < rh / bh ? W / bw : rh / bh, sy = sx; if (zoom && O[O_PIC].v == 2) { if (land) sx = clampf(W * .9f / bw, sy, sy * 1.35f); else sy = clampf(rh / bh, sx, sx * 1.6f); }
-    const float px = sx * bw / 320, py = sy * bh / 240, ox = W / 2 - 160 * px, oy = ry + rh / 2 - 120 * py; const float q = view_snap ? 1 : stepped ? .2f : 0;
-    vsx += (px - vsx) * q; vsy += (py - vsy) * q; vox += (ox - vox) * q; voy += (oy - voy) * q; view_snap = 0;
+    /* pixels for each step of the game's scene: the same across and down, so a circle stays a circle */
+    static float sc, mid_y; const float bw = bx1 - bx0, bh = by1 - by0, want = W / bw < rh / bh ? W / bw : rh / bh, q = view_snap ? 1 : stepped ? .2f : 0; sc += (want - sc) * q; mid_y += (ry + rh / 2 - mid_y) * q; view_snap = 0;
+    const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
     map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
     txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;
 }

@@ -60,7 +60,7 @@ A test version for phones: Android 7 or later, 64-bit ARM. Download `X3-Wrapper.
 In the menu:
 
 - **Phone held**: UPRIGHT or SIDEWAYS.
-- **Picture**: FILL + STRETCH makes the web as big as the screen allows, FILL keeps its shape, WHOLE shows the game's picture as it was.
+- **Picture**: FILL makes the web as big as the screen allows without stretching it, WHOLE shows the game's picture as it was.
 - **Tilt sensitivity**, **Tilt dead zone** and **Reverse tilt**.
 - **FlipPad mode**: for an 8BitDo FlipPad. The game stays above the pad and the pad's buttons play. It turns on by itself if the pad gives its name. **FlipPad edge** moves the picture's lower edge by up to 6 mm.
 

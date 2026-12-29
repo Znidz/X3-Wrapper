@@ -57,7 +57,7 @@ jobs:
         run: |
           V=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/main.c)
           gh release delete android --cleanup-tag --yes || true
-          gh release create android build/X3-Wrapper.apk --prerelease --target "$GITHUB_SHA" --title "X3 Wrapper for Android $V (test version)" --notes "Android 7 or later, 64-bit ARM (nearly every phone since 2017). Tilt to steer, touch to fire, tap twice quickly to jump.
+          gh release create android build/X3-Wrapper.apk --prerelease --target "$GITHUB_SHA" --title "X3 Wrapper for Android $V (test version)" --notes "Android 7 or later, 64-bit ARM (nearly every phone since 2017). Slide your thumb to steer, touch to fire, tap twice quickly to jump. Tilt steering is in the menu.
 
           No game is included: the app asks for your own disc image of the American Tempest X3 (.chd, .7z, .zip, or .bin with .cue). How to play is in the [README](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}#android).
 

@@ -30,14 +30,14 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.2"
+#define VERSION "0.2.3"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
 /* ---------------------------------------------------------------- settings */
-enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, /* phone only: */ O_AUTO, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, O_PAD, O_PADEDGE, O_N };
+enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, /* phone only: */ O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, O_PAD, O_PADEDGE, O_N };
 #define O_PHONE O_AUTO
-static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
+static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *steers[] = { "THUMB", "TILT" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
 #define CUSTOM 5
 static struct opt { const char *key, *name; int v, max; const char **names; } O[O_N] = {
     { "style", "Look", 2, 5, looks }, { "trails", "Trails", 6, 10 }, { "zoom", "Trail zoom", 3, 10 }, { "colour", "Trail colour shift", 3, 10 },
@@ -45,7 +45,7 @@ static struct opt { const char *key, *name; int v, max; const char **names; } O[
     { "music", "Music", 1, 4, musics }, { "musicvol", "Music volume", 7, 10 }, { "effectsvol", "Effects volume", 7, 10 }, { "bullet", "Bullet time", 1, 1, onoff },
     { "sharp", "Double resolution", 1, 1, onoff }, { "stick", "Stick speed", 6, 10 }, { "curve", "Stick fine control", 5, 10 }, { "reverse", "Reverse stick", 0, 1, onoff },
     { "swap", "Swap A/B and X/Y", 0, 1, onoff }, { "rumble", "Rumble", 1, 1, onoff }, { "resume", "Resume where I left off", 1, 1, onoff }, { "fps", "Show speed", 1, 1, onoff },
-    { "autofire", "Autofire", 0, 1, onoff }, { "picture", "Picture", 1, 1, pics }, { "turn", "Phone held", 0, 1, turns }, { "tiltspeed", "Tilt sensitivity", 5, 10 }, { "tiltdead", "Tilt dead zone", 3, 10 }, { "tiltreverse", "Reverse tilt", 0, 1, onoff }, { "flippad", "FlipPad mode", 0, 1, onoff }, { "padedge", "FlipPad edge", 6, 12 } };
+    { "autofire", "Autofire", 0, 1, onoff }, { "steer", "Steer with", 0, 1, steers }, { "thumbspeed", "Thumb speed", 5, 10 }, { "picture", "Picture", 1, 1, pics }, { "turn", "Phone held", 0, 1, turns }, { "tiltspeed", "Tilt sensitivity", 5, 10 }, { "tiltdead", "Tilt dead zone", 3, 10 }, { "tiltreverse", "Reverse steering", 0, 1, onoff }, { "flippad", "FlipPad mode", 0, 1, onoff }, { "padedge", "FlipPad edge", 6, 12 } };
 static int phone;                                            /* 1 = the Android version (phone.h) */
 static const int preset[CUSTOM][8] = { /* trails zoom colour glow back react scan soft */ {0,0,0,0,0,0,0,0}, {2,0,0,6,0,1,0,0}, {6,3,3,5,4,1,0,0}, {9,6,7,7,8,1,0,0}, {8,2,2,6,3,1,0,9} };
 static void use_look(int l) { O[O_LOOK].v = l; if (l < CUSTOM) for (int i = 0; i < 8; i++) O[O_TRAILS + i].v = preset[l][i]; }
@@ -126,7 +126,7 @@ static void sdl_audio(void *u, Uint8 *s, int len)
 /* ---------------------------------------------------------------- controls */
 enum { B_UP, B_DOWN, B_LEFT, B_RIGHT, B_SOUTH, B_EAST, B_WEST, B_NORTH, B_L1, B_R1, B_L2, B_R2, B_L3, B_SEL, B_START, B_N };
 static int held[B_N], sel_combo; static float axis[4]; static SDL_GameController *gc; static SDL_Joystick *js;
-static int tilt_twist(void); static uint16_t phone_bits(void), tilt_bits(void);
+static int phone_twist(void); static uint16_t phone_bits(void), tilt_bits(void);
 static uint16_t test_pad; static int test_lx, testing, auto_on, auto_pad;     /* auto_: the wrapper presses buttons itself, for Restart Best */
 static int place(int b) { if (O[O_SWAP].v) { if (b == B_SOUTH) return B_EAST; if (b == B_EAST) return B_SOUTH; if (b == B_WEST) return B_NORTH; if (b == B_NORTH) return B_WEST; } return b; }
 
@@ -138,7 +138,7 @@ static int twist(void)
     if (menu || auto_on) return 0;
     if (testing) return test_lx;
     if (held[B_LEFT] != held[B_RIGHT]) return held[B_LEFT] ? 6000 : -6000;                      /* the original D-pad speed */
-    float a = axis[0], m = fabsf(a); if (m < 0.16f) return phone ? tilt_twist() : 0;
+    float a = axis[0], m = fabsf(a); if (m < 0.16f) return phone ? phone_twist() : 0;
     m = powf(clampf((m - 0.16f) / 0.80f, 0, 1), 1 + O[O_CURVE].v * 0.15f);
     float t = TW_MIN + m * (1200 + O[O_STICK].v * 350); return (int)((a > 0) == !O[O_REV].v ? -t : t);
 }
@@ -514,7 +514,7 @@ int main(int argc, char **argv)
             /* bullet time: let the game step less often than the screen; the sound is slowed to match */
             static float acc; slow += ((bt_left > 0 ? .42f : 1) - slow) * .22f; if (slow > .985f) slow = 1; rate_now = slow; acc += slow; if (n == 1 && slow < 1) n = acc >= 1; if (acc >= 1) acc -= 1; if (acc > 1) acc = 0;
             const float dx = fabsf(axis[2]) < .2f ? 0 : axis[2], dy = fabsf(axis[3]) < .2f ? 0 : axis[3]; mus_stick(dx, dy);
-            for (; steps < n; steps++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) prims_start(); K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); }
+            for (; steps < n; steps++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) { thumb(); prims_start(); } K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); }
             if (adev && f == 6) SDL_PauseAudioDevice(adev, 0);
             if (f % 600 == 599) card_save();
         }

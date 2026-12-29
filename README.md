@@ -49,7 +49,7 @@ A test version for phones: Android 7 or later, 64-bit ARM. Download `X3-Wrapper.
 
 | On the phone | What it does |
 |---|---|
-| Tilt left and right | Steer |
+| Slide a thumb left and right | Steer. The claw follows it like a dial |
 | Finger on the screen | Fire, for as long as it is down |
 | Two quick taps | Jump, once you have the power-up |
 | AUTO | Autofire on or off |
@@ -61,7 +61,7 @@ In the menu:
 
 - **Phone held**: UPRIGHT or SIDEWAYS.
 - **Picture**: FILL makes the web as big as the screen allows without stretching it, WHOLE shows the game's picture as it was.
-- **Tilt sensitivity**, **Tilt dead zone** and **Reverse tilt**.
+- **Steer with**: THUMB, or TILT to steer by tilting the phone. **Thumb speed**, **Tilt sensitivity**, **Tilt dead zone** and **Reverse steering** adjust them.
 - **FlipPad mode**: for an 8BitDo FlipPad. The game stays above the pad and the pad's buttons play. It turns on by itself if the pad gives its name. **FlipPad edge** moves the picture's lower edge by up to 6 mm.
 
 `android/build.sh` builds it, and GitHub Actions does so at each change (`.github/workflows/android.yml`).

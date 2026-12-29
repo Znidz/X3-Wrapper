@@ -4,7 +4,7 @@
  *               shrinks the messages so that they fit, and measures the web, so that it can fill the screen.
  *   2. view()   works out where the game's picture goes: upright or sideways, above a FlipPad, and how much to enlarge it.
  *   3. touch()  finger down = fire, two quick taps = jump, buttons for AUTO, ZAP and the menu. In the game's menus: swipe and tap.
- *   4. tilt()   turns the accelerometer into the twist of the pad.
+ *   4. thumb()  makes the claw follow a finger that slides left and right; or tilt() turns the accelerometer into the twist of the pad.
  *   5. pick a disc image the first time (Android only).
  */
 #ifdef __ANDROID__
@@ -125,7 +125,8 @@ static float gx(float x) { return (x - map_[2]) / map_[0]; } static float gy(flo
 
 /* ---- 3. fingers */
 enum { R_NONE, R_FIRE, R_MENU, R_AUTO, R_ZAP, R_SWIPE, R_LIST };
-static struct finger { SDL_FingerID id; int on, role, moved; float x, y, x0, y0; Uint32 t; } F[5]; static int hold_jump, hold_zap; static Uint32 last_tap; static float tap_x, tap_y, list_y; static int queue_[8], qn, qt;
+static float thumb_dx;                                                        /* how far a firing finger has gone sideways since the last step */
+static struct finger { SDL_FingerID id; int on, role, moved; float x, y, x0, y0; Uint32 t; float hx; } F[5]; static int hold_jump, hold_zap; static Uint32 last_tap; static float tap_x, tap_y, list_y; static int queue_[8], qn, qt;
 static int inside(const struct btn *b, float x, float y, float m) { return x >= b->x - m && x < b->x + b->w + m && y >= b->y - m && y < b->y + b->h + m; }
 static void press(int bit) { if (qn < 8) queue_[qn++] = bit; }                /* press and let go, one after the other: for the game's menus */
 static uint16_t phone_bits(void)                                             /* once a step */
@@ -141,7 +142,7 @@ static void touch(int kind, SDL_FingerID id, float nx, float ny)              /*
     const float x = nx * SW / un, y = ny * SH / un; struct finger *f = 0; for (int i = 0; i < 5; i++) if (F[i].on && F[i].id == id) f = &F[i];
     const int play = ingame > .3f && P1.digit;
     if (kind == 0) {
-        if (!f) for (int i = 0; i < 5 && !f; i++) if (!F[i].on) f = &F[i]; if (!f) return; *f = (struct finger){ id, 1, R_NONE, 0, x, y, x, y, SDL_GetTicks() };
+        if (!f) for (int i = 0; i < 5 && !f; i++) if (!F[i].on) f = &F[i]; if (!f) return; *f = (struct finger){ id, 1, R_NONE, 0, x, y, x, y, SDL_GetTicks(), x };
         if (menu) { f->role = inside(&b_menu, x, y, 6) ? R_MENU : R_LIST; }
         else if (inside(&b_menu, x, y, 8)) f->role = R_MENU;
         else if (play && flippad()) f->role = R_NONE;
@@ -154,12 +155,36 @@ static void touch(int kind, SDL_FingerID id, float nx, float ny)              /*
         const float dx = x - f->x0, dy = y - f->y0;
         if (f->role == R_SWIPE && (fabsf(dx) > 34 || fabsf(dy) > 34)) { press(fabsf(dx) > fabsf(dy) ? (dx < 0 ? 6 : 7) : dy < 0 ? 4 : 5); f->x0 = x; f->y0 = y; f->moved = 1; }
         if (f->role == R_LIST) { if (f->moved || fabsf(dy) > 12) { f->moved = 1; list_y -= y - f->y; } }
+        if (f->role == R_FIRE) { if (fabsf(x - f->hx) > .7f) { thumb_dx += x - f->hx; f->hx = x; } }
         f->x = x; f->y = y;
     } else if (f) {
         f->on = 0; if (f->role == R_MENU && inside(&b_menu, x, y, 20)) { menu = !menu; if (!menu) cfg_save(); }
         if (f->role == R_SWIPE && !f->moved && SDL_GetTicks() - f->t < 700) { press(0); if (!started) press(3); }
         if (f->role == R_LIST && !f->moved && menu) list_tap(x, y);
     }
+}
+
+/* Steering with a thumb. The claw follows the thumb like a dial: so far across the screen is so many lanes round the web, however fast you go.
+   The game itself knows six speeds: 1, 2, 3, 4, 6 or 8 sixteenths of a lane in a step. We know exactly where the claw is (a lane, and a
+   fraction of one), so each step we pick the speed that brings it to where the thumb wants it. When the thumb rests, the claw settles in the
+   middle of its lane, so a shaky thumb does not make it flicker between two. */
+static float claw_at, claw_want; static int claw_known, thumb_out, thumb_rest, steered;
+static float thumb_x0, thumb_y0, thumb_x, thumb_y; static int thumb_down;
+static void thumb(void)                                                       /* once a step, before the game runs */
+{
+    static float last; static int stuck; thumb_down = 0; for (int i = 0; i < 5; i++) if (F[i].on && F[i].role == R_FIRE) { thumb_down = 1; thumb_x0 = F[i].x0; thumb_y0 = F[i].y0; thumb_x = F[i].x; thumb_y = F[i].y; break; }
+    const float moved = thumb_dx * (O[O_TREV].v ? -1 : 1) / (27 - O[O_THUMB].v * 2.2f); thumb_dx = 0; const int was = thumb_out; thumb_out = 0;
+    if (!ram || !playing_ || O[O_STEER].v || flippad()) { claw_known = 0; return; }
+    const uint32_t a = r32(A_NODES) & 0x1fffff; const float now = r16(a + 0x26) + (uint16_t)r16(a + 0x28) / 65536.f; if (!claw_known) { claw_known = 1; last = now; claw_at = claw_want = now; stuck = 0; }
+    float d = now - last; if (d > 4) d -= 16; if (d < -4) d += 16; claw_at += d; last = now;
+    if (was && fabsf(d) < .01f) { if (++stuck > 2) { claw_want = claw_at; stuck = 0; } } else stuck = 0;       /* the end of an open web */
+    if (moved) { if (thumb_rest > 7) claw_want = claw_at; claw_want = clampf(claw_want + moved, claw_at - 8, claw_at + 8); thumb_rest = 0; steered = 1; } else if (++thumb_rest == 8 || (!thumb_down && thumb_rest < 8)) { claw_want = floorf(claw_want) + .5f; thumb_rest = 8; }
+    const float e = (claw_want - claw_at) * 16; const int n = (int)(fabsf(e) + .4f); static const int ax[9] = { 0, 4000, 4500, 5000, 6000, 6000, 7000, 7000, 8000 }; thumb_out = n ? (e > 0 ? -1 : 1) * ax[n > 8 ? 8 : n] : 0;
+}
+static int thumb_twist(void)
+{
+    if (flippad() || !thumb_down) return playing_ && !flippad() ? thumb_out : 0; if (playing_) return thumb_out;
+    const float dx = (thumb_x - thumb_x0) * (O[O_TREV].v ? -1 : 1); return ingame > .3f && fabsf(dx) > 18 ? (dx > 0 ? -1 : 1) * (int)clampf(3300 + fabsf(dx) * 40, 0, 8000) : 0;      /* in flight between levels: like a stick */
 }
 
 /* ---- 4. tilting */
@@ -179,9 +204,12 @@ static int tilt_twist(void)
     if (!has_tilt || flippad() || ingame < .3f) return 0; const float dead = sinf((1 + O[O_TDEAD].v * .7f) * .01745f), full = sinf((34 - O[O_TSPEED].v * 2.4f) * .01745f); float m = fabsf(tilt_x); if (m < dead) return 0;
     m = powf(clampf((m - dead) / (full - dead), 0, 1), 1 + O[O_CURVE].v * .08f); const float t = TW_MIN + m * (1200 + O[O_STICK].v * 350); return (int)((tilt_x > 0) == !O[O_TREV].v ? -t : t);
 }
+static int phone_twist(void) { return O[O_STEER].v ? tilt_twist() : thumb_twist(); }
 static uint16_t tilt_bits(void)                                              /* the flight between levels also needs up and down */
 {
-    if (!has_tilt || flippad() || playing_ || ingame < .3f) return 0; uint16_t p = 0; const float r = O[O_TREV].v ? -tilt_x : tilt_x; if (r < -.12f) p |= 1 << 6; if (r > .12f) p |= 1 << 7; if (tilt_y > .14f) p |= 1 << 4; if (tilt_y < -.14f) p |= 1 << 5; return p;
+    if (flippad() || playing_ || ingame < .3f) return 0; uint16_t p = 0;
+    if (!O[O_STEER].v) { if (!thumb_down) return 0; const float x = (thumb_x - thumb_x0) * (O[O_TREV].v ? -1 : 1), y = thumb_y - thumb_y0; if (x < -30) p |= 1 << 6; if (x > 30) p |= 1 << 7; if (y < -30) p |= 1 << 4; if (y > 30) p |= 1 << 5; return p; }
+    if (!has_tilt) return 0; const float r = O[O_TREV].v ? -tilt_x : tilt_x; if (r < -.12f) p |= 1 << 6; if (r > .12f) p |= 1 << 7; if (tilt_y > .14f) p |= 1 << 4; if (tilt_y < -.14f) p |= 1 << 5; return p;
 }
 
 /* ---- drawing over the game */
@@ -215,6 +243,7 @@ static void phone_hud(void)
         for (int i = 0; i < lives && i < 8; i++) { const float a = x + 2 + i * 22, b = y + 44; rect(a, b, 4, 10, -1, -1, 0, 0); rect(a + 4, b + 7, 8, 4, -1, -1, 0, 0); rect(a + 12, b, 4, 10, -1, -1, 0, 0); } text_out(1, .9f, .15f, .95f);      /* a claw for each life */
         snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f);
         if (!flippad()) { button_draw(&b_auto, O[O_AUTO].v ? "AUTO ON" : "AUTO", O[O_AUTO].v, .3f, 1, .5f); button_draw(&b_zap, "ZAP", hold_zap > 0, 1, .55f, .2f); if (r16(A_ZAP) <= 0) { box(b_zap.x, b_zap.y, b_zap.w, b_zap.h, 0, 0, 0, .5f); } }
+        if (!steered && !O[O_STEER].v && !flippad() && !P1.paused) { centre(uw / 2, uh - (land ? 40 : 108), 1, "Slide your thumb to steer"); text_out(1, 1, 1, .8f); }
         if (P1.paused) { centre(uw / 2, uh / 2 - 30, 3, "PAUSED"); text_out(.4f, 1, .4f, 1); if (!flippad()) { centre(uw / 2, uh / 2 + 36, 1, "Tap to go on"); text_out(1, 1, 1, .9f); } }
         if (O[O_BULLET].v && playing_ && charge < 1) { box(x, y + 62 + (land ? 24 : 0), 100, 3, 1, 1, 1, .15f); box(x, y + 62 + (land ? 24 : 0), bt_left ? bt_left * 100 / 32.f : charge * 100, 3, .3f, .8f, 1, .8f); }
     } else if (!flippad() && !land && SDL_GetTicks() / 600 % 8 != 7) { centre(uw / 2, uh - 40, 1, started ? "Swipe to move, tap to choose" : "Tap to start"); text_out(.6f, .75f, 1, .7f); }

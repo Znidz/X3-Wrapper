@@ -17,7 +17,8 @@ for A in x86_64 arm64-v8a; do
   adb logcat -c; adb shell am start -W -n $P/.X3Activity | grep -E "Status|TotalTime"; sleep 9; snap 1; SZ=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${SZ%x*}; H=${SZ#*x}
   adb shell input tap $((W/2)) $((H*60/100)); sleep 5; tap_text testdisc.zip || { tap_text "Show roots"; sleep 2; tap_text Downloads; sleep 2; tap_text testdisc.zip; }; snap 2; sleep 9; snap 3
   adb shell input keyevent HOME; sleep 3; adb shell am start -W -n $P/.X3Activity > /dev/null; sleep 4; snap 4                             # it must have saved, and show the menu
-  adb shell input tap $((W*92/100)) $((H*3/100)); sleep 3; snap 5
+  adb shell input tap $((W*90/100)) $((H*40/100)); sleep 6; snap 5                                                                          # "Phone held": SIDEWAYS
+  adb shell input tap $((H*96/100)) $((W*7/100)); sleep 5; snap 6                                                                           # close the menu
   adb shell run-as $P ls -la files files/game files/save; adb shell pidof $P > /dev/null && echo "$A: still running" || { echo "$A: NOT RUNNING"; BAD=1; }
   adb logcat -d > shots/log-$A.txt; grep -E " F |FATAL|UnsatisfiedLink|AndroidRuntime: |SDL/APP|backtrace|#0[0-9] pc" shots/log-$A.txt | cut -c20-220 | tail -50
 done
@@ -26,7 +27,7 @@ import glob,base64,io
 from PIL import Image
 f=sorted(glob.glob('shots/*.png')); o=Image.new('RGB',(len(f)*204,444))
 for i,k in enumerate(f):
-    try: o.paste(Image.open(k).convert('RGB').resize((200,444)),(i*204,0))
+    try: o.paste(Image.open(k).convert('RGB').resize((200,444) if Image.open(k).height>Image.open(k).width else (200,90)),(i*204,0))
     except Exception as e: print(k,e)
 b=io.BytesIO(); o.save(b,'JPEG',quality=55); s=base64.b64encode(b.getvalue()).decode()
 for i in range(0,len(s),4000): print('PIC',s[i:i+4000])

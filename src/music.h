@@ -9,7 +9,7 @@ void mus_scene(int mode, int scene, int level, float heat);             /* every
 void mus_zap(void);
 void mus_death(void);
 void mus_last(int yes);                                                   /* down to the last life */
-void mus_rate(int good);                                                /* 1: more like this, and keep it for this level. 0: less like this, and skip it */
+void mus_rate(int good);                                                /* 1: more like this, and keep it to come back now and then. 0: less like this, and skip it */
 extern char mus_name[64]; extern volatile int mus_mark;                 /* the tune now, and its mark: 1 good, 0 none */
 void mus_stick(float x, float y);                                       /* right stick: filter, and echo throw */
 void mus_pull(float *lr, int frames, float rate);                       /* called by the sound card's callback; rate < 1 = slowed down */

@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.8"
+#define VERSION "0.2.9"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -406,7 +406,7 @@ static int rechoose;
 static void rate_tune(int good)
 {
     if (!xa_off) { say("Only for the generated music"); return; } if (good && mus_mark) { say("Already marked good"); return; }
-    mus_rate(good); say(good ? "Good: kept for this level, more like it to come" : "Bad: skipped, fewer like it from now on");
+    mus_rate(good); say(good ? "Good: it will come back, and more like it" : "Bad: skipped, fewer like it from now on");
 }
 static void menu_do(int b)
 {

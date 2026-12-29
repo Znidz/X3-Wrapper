@@ -1,9 +1,12 @@
 For the R36S and similar handhelds (Knulli, ArkOS, ROCKNIX, muOS). Unzip it into `roms/ports`, over the old version: your saves and settings stay.
 
-- **Smoother**: the game now runs on a processor core of its own, during the time the screen used to keep it waiting. If an earlier version switched your trails off by itself, they are back.
-- **Seven more old-school instruments**: hoover, rave stab, Reese bass, house organ, orchestra hit (the Superzapper, and when a tune opens up), a ghostly choir, and a dub siren when you are down to your last life.
-- `log.txt` now shows how long the game, the drawing and the screen each take.
+All about the music this time:
 
-New in 0.2.7: a crunchy piano, an arpeggiator, and a 303 that is not always at full squelch. Mark tunes good or bad in the menu to hear more or less of anything.
+- **A new tune every time.** The first level no longer always opens with the same one, and it can be jungle or rave.
+- **More lead sounds.** Eleven in all, among them SID-chip leads, a SID arpeggio, a 303 and bleeps. The sound changes within a tune.
+- **Looser playing.** The lead leaves notes out, plays off the beat or just ahead of it, and re-phrases itself every eight bars. Some tunes swing, slide into notes and use jazzier chords. Others play it straight.
+- **More tempos**, from 154 to 174 for jungle and 124 to 146 for rave. A tune starts a little slower and speeds up when things get hot.
+- **Tunes build up**: chords, a light beat, the bass, the tune, and then everything, over about 35 to 45 seconds.
+- A tune you mark good now comes back every so often on any level, instead of always playing on the same one.
 
 No game is included: you need your own disc image of the American Tempest X3.

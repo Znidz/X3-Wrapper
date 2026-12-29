@@ -8,6 +8,9 @@ on:
     paths: [ 'src/**', 'android/**', 'patches/**', 'music/**', '.github/workflows/android.yml' ]
 permissions:
   contents: write
+concurrency:                                 # one at a time: a new push replaces a build still going
+  group: android
+  cancel-in-progress: true
 jobs:
   apk:
     runs-on: ubuntu-latest

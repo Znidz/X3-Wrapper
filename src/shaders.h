@@ -1,8 +1,8 @@
 /* Every effect is a small fragment shader (a program run for each pixel by the graphics chip). GLES 2. */
 #define HEAD "#ifdef GL_ES\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n#endif\nvarying vec2 v;\n"
 /* CUR(p) = the game's picture at the place p of the screen. On a phone the picture is only part of the screen: map says where it is, and its edges fade out. */
-#define GAME "uniform sampler2D cur;\n#ifdef PHONE\nuniform vec4 map; uniform vec2 asp, mid; uniform float fade;\n" \
-"vec3 CUR(vec2 p){ vec2 g=p*map.xy+map.zw, i=step(vec2(0.0),g)*step(g,vec2(1.0)), e=smoothstep(vec2(0.0),vec2(0.05,0.07),g)*smoothstep(vec2(0.0),vec2(0.05,0.07),1.0-g); vec3 c=texture2D(cur,g).rgb; return c*i.x*i.y*mix(1.0,max(e.x*e.y,smoothstep(0.2,0.5,max(c.r,max(c.g,c.b)))),fade); }\n" \
+#define GAME "uniform sampler2D cur;\n#ifdef PHONE\nuniform vec4 map; uniform vec2 asp, mid; uniform float fade, wheel_on; uniform sampler2D wheel;\n" \
+"vec3 CUR(vec2 p){ vec2 g=p*map.xy+map.zw, i=step(vec2(0.0),g)*step(g,vec2(1.0)), e=smoothstep(vec2(0.0),vec2(0.05,0.07),g)*smoothstep(vec2(0.0),vec2(0.05,0.07),1.0-g); vec3 c=texture2D(cur,g).rgb; c*=i.x*i.y*mix(1.0,max(e.x*e.y,smoothstep(0.2,0.5,max(c.r,max(c.g,c.b)))),fade); return wheel_on>0.5?mix(texture2D(wheel,p).rgb,c,smoothstep(0.01,0.07,max(c.r,max(c.g,c.b)))):c; }\n" \
 "#define CORNER false\n#else\n#define asp vec2(1.333,1.0)\n#define mid vec2(0.5)\n#define CUR(p) texture2D(cur,p).rgb\n#define CORNER (v.x<0.45&&v.y<0.22)\n#endif\n"
 static const char *VS = "attribute vec2 p; varying vec2 v; uniform vec2 flip; void main(){ v=p; if(flip.x>0.5) v.y=1.0-v.y; gl_Position=vec4(p*2.0-1.0,0.0,1.0); }";
 
@@ -40,11 +40,11 @@ static const char *FS_BACK = HEAD GAME
 
 /* 4. Put it together. WAVE, SOFT and SCAN are only compiled in when used, so they cost nothing the rest of the time. */
 static const char *FS_MIX = HEAD GAME
-"uniform sampler2D trail, glow, wide, back; uniform vec4 amt; uniform vec4 fx; uniform vec4 wave; uniform vec2 res; uniform float soft, slow;\n#ifdef PHONE\nuniform sampler2D wheel; uniform float wheel_on;\n#endif\n"  /* amt: trails glow wide back */
+"uniform sampler2D trail, glow, wide, back; uniform vec4 amt; uniform vec4 fx; uniform vec4 wave; uniform vec2 res; uniform float soft, slow;"  /* amt: trails glow wide back */
 "void main(){ vec2 u=v;\n"
 "#ifdef WAVE\n vec2 d=(v-wave.xy)*asp; float r=length(d); float k=(r-wave.z)*9.0; k=exp(-k*k)*wave.w; u-=d/max(r,0.01)*k*0.045;\n#endif\n"
 " vec2 s=u*res, f=fract(s)-0.5; vec2 sh=(floor(s)+0.5+clamp(f*2.0,-0.5,0.5)*step(0.25,abs(f)))/res;\n"
-" vec3 c=CUR(mix(sh,u,fx.w));\n#ifdef PHONE\n vec3 wc=texture2D(wheel,v).rgb*wheel_on; c=mix(wc,c,max(1.0-wheel_on,smoothstep(0.01,0.07,max(c.r,max(c.g,c.b)))));\n#endif\n"
+" vec3 c=CUR(mix(sh,u,fx.w));\n"
 "#ifdef SOFT\n if(!CORNER) { vec3 bl=(CUR(u+vec2(0.004,0.0))+CUR(u-vec2(0.004,0.0))+CUR(u+vec2(0.0,0.0053))+CUR(u-vec2(0.0,0.0053)))*0.25; c=mix(c,max(bl,texture2D(trail,u).rgb*0.95)+texture2D(glow,u).rgb*0.3,soft); }\n#endif\n"
 " float m=max(c.r,max(c.g,c.b));"
 " vec3 o=c+texture2D(back,u).rgb*amt.w*(1.0-smoothstep(0.03,0.22,m));"
@@ -57,5 +57,6 @@ static const char *FS_MIX = HEAD GAME
 /* The pattern behind the game's menus, on a phone: coloured panels, added together. fit turns places in the game's picture into places on the screen. */
 static const char *VS_WHEEL = "attribute vec2 p; attribute vec3 c; varying vec3 k; uniform vec4 fit; void main(){ k=c; gl_Position=vec4(p*fit.xy+fit.zw,0.0,1.0); }";
 static const char *FS_WHEEL = "#ifdef GL_ES\nprecision mediump float;\n#endif\nvarying vec3 k; void main(){ gl_FragColor=vec4(k,1.0); }";
+static const char *FS_COPY = HEAD "uniform sampler2D cur; uniform vec4 col; void main(){ gl_FragColor=vec4(max(texture2D(cur,v).rgb*col.rgb-0.004,0.0),1.0); }";
 static const char *VS_TXT = "attribute vec4 p; varying vec2 v; void main(){ v=p.zw; gl_Position=vec4(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0); }";
 static const char *FS_TXT = HEAD "uniform sampler2D cur; uniform vec4 col; void main(){ float a=v.x<0.0?1.0:texture2D(cur,v).r; gl_FragColor=vec4(col.rgb,col.a*a); }";

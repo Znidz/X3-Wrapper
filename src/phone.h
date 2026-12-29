@@ -21,7 +21,7 @@ static void java_do(const char *fn, int n, int arg) { (void)fn; (void)n; (void)a
 static int land;                                                              /* 1 = the phone is on its side */
 
 /* ---- 1. the game's shapes. A shape is a list of 32-bit words: the first says what it is, others are places (x in the low half, y in the high half) */
-static struct { int digit, paused, words, mesh, dots, up, x0, x1, y0, y1, lines; } P0, P1;      /* being counted; the last frame's */
+static struct { int digit, paused, words, mesh, dots, up, smear, x0, x1, y0, y1, lines; } P0, P1;      /* being counted; the last frame's */
 static float bx0 = 0, bx1 = 320, by0 = 0, by1 = 240;                            /* the part of the game's scene we enlarge to fill its picture: the web, with a margin */
 static float ub[4][4] = { { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 } }; static int shown_lag = 2;      /* the part used for the last few pictures: what we see now was drawn shown_lag steps ago */
 static float txt_x = 160, txt_y = 120, txt_kx = 1, txt_ky = 1; static int lift; /* where messages go, and their size */
@@ -36,11 +36,25 @@ static void bbox(uint32_t w) { int x = X_(w), y = Y_(w); if (x < P0.x0) P0.x0 = 
 /* The coloured pattern behind the game's menus is a wheel of panels that reaches far past its screen, which cuts it off. We take it out of the
    game's picture and draw all of it ourselves, over the whole phone. The picture arrives two steps after its shapes, so we keep three sets. */
 #define PANELS 2900
-static float wheel_[3][PANELS * 6][5]; static int n_[3], w0, wheel_on, weave_on;     /* each corner: x, y, red, green, blue */
+static float wheel_[3][PANELS * 6][5]; static int n_[3], m_[3], w0, wheel_on, weave_on;     /* each corner: x, y, red, green, blue */
 #define wheel(age) wheel_[(w0 + 3 - (age)) % 3]
 #define n_wheel(age) n_[(w0 + 3 - (age)) % 3]
+#define n_mesh(age) m_[(w0 + 3 - (age)) % 3]                                   /* the first so many corners are the pattern, the rest are rays and sparks */
+static uint32_t dim_[3];
+#define dim(age) dim_[(w0 + 3 - (age)) % 3]                                    /* in some scenes the game starts each picture with a dimmed copy of the last: this dim, 128 = as bright (0 = it does not) */
 static void corner(float x, float y, uint32_t c) { float *q = wheel(0)[n_wheel(0)++]; q[0] = x; q[1] = y; q[2] = (c & 255) / 255.f; q[3] = (c >> 8 & 255) / 255.f; q[4] = (c >> 16 & 255) / 255.f; }
-static void wheel_add(const uint32_t *p) { static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < 6; i++) { const uint32_t w = p[1 + o[i] * 2]; corner((int16_t)w, (int16_t)(w >> 16), p[o[i] * 2]); } }
+static void wheel_add(const uint32_t *p) { static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < 6; i++) { const uint32_t w = p[1 + o[i] * 2]; float x = (int16_t)w, y = (int16_t)(w >> 16); if (lift) { x = (x - bx0) * 320 / (bx1 - bx0); y = (y - by0) * 240 / (by1 - by0); } corner(x, y, p[o[i] * 2]); } n_mesh(0) = n_wheel(0); }
+/* Zap rays, sparks and the like: anything plain that goes past the picture's edge */
+static void ray_add(const uint32_t *p, int nv, int step)
+{
+    float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= q[i][0] < 0 || q[i][0] > 320 || q[i][1] < 0 || q[i][1] > 240; }
+    static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (!out || n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < (nv == 4 ? 6 : 3); i++) corner(q[o[i]][0], q[o[i]][1], p[step == 2 && o[i] ? o[i] * 2 : 0]);
+}
+static void dot_add(uint32_t c, uint32_t w)
+{
+    const float x = ((int16_t)w - bx0) * 320 / (bx1 - bx0), y = ((int16_t)(w >> 16) - by0) * 240 / (by1 - by0); if ((x >= 0 && x < 320 && y >= 0 && y < 240) || n_wheel(0) + 6 > PANELS * 6) return;
+    const float a = .9f; corner(x, y, c); corner(x + a, y, c); corner(x, y + a, c); corner(x + a, y, c); corner(x + a, y + a, c); corner(x, y + a, c);
+}
 /* The Configuration screen's pattern is 320 upright lines and 240 level ones, each shading from one colour to another. We carry it on in mirror image. */
 static void weave_add(uint32_t c, float x0, float y0, float x1, float y1, uint32_t c0, uint32_t c1)
 {
@@ -49,6 +63,7 @@ static void weave_add(uint32_t c, float x0, float y0, float x1, float y1, uint32
         if (land) { a0 = (m ? 320 - x0 : x0) + k * 320; a1 = (m ? 320 - x1 : x1) + k * 320; } else { b0 = (m ? 240 - y0 : y0) + k * 240; b1 = (m ? 240 - y1 : y1) + k * 240; }
         const float w = across ? (land && m ? -1 : 1) : 0, h = across ? 0 : (!land && m ? -1 : 1);
         corner(a0, b0, c0); corner(a1, b1, c1); corner(a0 + w, b0 + h, c0); corner(a1, b1, c1); corner(a1 + w, b1 + h, c1); corner(a0 + w, b0 + h, c0); }
+    n_mesh(0) = n_wheel(0);
 }
 /* The high scores' sparks each fall down a column of their own, and come in again at the top. We carry them on above and below. */
 static struct { int x; float y, v; uint32_t c; } spark[80]; static int n_spark;
@@ -62,22 +77,22 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
-            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0;
+            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && !(c & 4) && !cover) ray_add(p, nv, step);
             if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
             if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
-            else if (lift && !(nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239)) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
+            else if (lift && !cover) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
         } else if (c >= 0x40 && c < 0x58) {                                   /* a line: the web */
             const int q = c & 16 ? 3 : 2; if (c & 16) { P0.lines++; if (nlow) { const uint32_t a = p[1], b = p[q]; p[q] = whole_line(a, b); p[1] = whole_line(b, a); } if (!webcol) webcol = p[0] & 0xffffff; bbox(p[1]); bbox(p[q]); } if (lift) { p[1] = cam(p[1]); p[q] = cam(p[q]); }
-        } else if ((c & 0xf8) == 0x68) { if (P0.dots < 80) { const int k = P0.dots; const float y = Y_(p[1]); if (spark[k].x != X_(p[1])) spark[k].v = 0; else if (y >= spark[k].y) spark[k].v += (y - spark[k].y - spark[k].v) * .2f; spark[k].x = X_(p[1]); spark[k].y = y; spark[k].c = p[0]; } P0.dots++; if (lift) p[1] = cam(p[1]); }        /* a dot: stars and sparks */
+        } else if ((c & 0xf8) == 0x68) { if (P0.dots < 80) { const int k = P0.dots; const float y = Y_(p[1]); if (spark[k].x != X_(p[1])) spark[k].v = 0; else if (y >= spark[k].y) spark[k].v += (y - spark[k].y - spark[k].v) * .2f; spark[k].x = X_(p[1]); spark[k].y = y; spark[k].c = p[0]; } P0.dots++; if (lift) dot_add(p[0], p[1]); if (lift) p[1] = cam(p[1]); }        /* a dot: stars and sparks */
         else if ((c & 0xfc) == 0x64) {
             const int x = X_(p[1]), y = Y_(p[1]), w = p[3] & 0xffff, h = p[3] >> 16; int hud = 0;
-            if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) hud = 1; else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++;
+            if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) hud = 1; else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++; else if (h > 200) { P0.smear = 1; dim(0) = p[0] & 0xffffff; }
             if (hud && lift) { memset(p, 0, l * 4); if (nedge) { nedge--; p[0] = 0x50000000 | webcol; p[1] = cam(edge[nedge][0]); p[2] = webcol; p[3] = cam(edge[nedge][1]); } }
         }
         i += l;
     }
 }
-static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; n_wheel(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
+static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; n_wheel(0) = n_mesh(0) = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
 /* On a very tall phone the wheel can just miss the corners, so we give its rim (the last 16 of 256 panels) one more ring, shading back inwards */
 static void wheel_rim(void)
 {
@@ -85,7 +100,7 @@ static void wheel_rim(void)
     for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][5]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 12); }
         static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++) memcpy(w[n_wheel(0)++], v[o[i]], sizeof v[0]); }
 }
-static void prims_end(void) { wheel_rim(); P1 = P0; lift = phone && P1.digit; wheel_on = !P1.digit && P1.mesh > 100; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+static void prims_end(void) { wheel_rim(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
 static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
@@ -243,7 +258,7 @@ static void phone_hud(void)
         for (int i = 0; i < lives && i < 8; i++) { const float a = x + 2 + i * 22, b = y + 44; rect(a, b, 4, 10, -1, -1, 0, 0); rect(a + 4, b + 7, 8, 4, -1, -1, 0, 0); rect(a + 12, b, 4, 10, -1, -1, 0, 0); } text_out(1, .9f, .15f, .95f);      /* a claw for each life */
         snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f);
         if (!flippad()) { button_draw(&b_auto, O[O_AUTO].v ? "AUTO ON" : "AUTO", O[O_AUTO].v, .3f, 1, .5f); button_draw(&b_zap, "ZAP", hold_zap > 0, 1, .55f, .2f); if (r16(A_ZAP) <= 0) { box(b_zap.x, b_zap.y, b_zap.w, b_zap.h, 0, 0, 0, .5f); } }
-        if (!steered && !O[O_STEER].v && !flippad() && !P1.paused) { centre(uw / 2, uh - (land ? 40 : 108), 1, "Slide your thumb to steer"); text_out(1, 1, 1, .8f); }
+        if (!steered && toast_t <= 0 && !O[O_STEER].v && !flippad() && !P1.paused) { centre(uw / 2, uh - (land ? 40 : 108), 1, "Slide your thumb to steer"); text_out(1, 1, 1, .8f); }
         if (P1.paused) { centre(uw / 2, uh / 2 - 30, 3, "PAUSED"); text_out(.4f, 1, .4f, 1); if (!flippad()) { centre(uw / 2, uh / 2 + 36, 1, "Tap to go on"); text_out(1, 1, 1, .9f); } }
         if (O[O_BULLET].v && playing_ && charge < 1) { box(x, y + 62 + (land ? 24 : 0), 100, 3, 1, 1, 1, .15f); box(x, y + 62 + (land ? 24 : 0), bt_left ? bt_left * 100 / 32.f : charge * 100, 3, .3f, .8f, 1, .8f); }
     } else if (!flippad() && !land && SDL_GetTicks() / 600 % 8 != 7) { centre(uw / 2, uh - 40, 1, started ? "Swipe to move, tap to choose" : "Tap to start"); text_out(.6f, .75f, 1, .7f); }

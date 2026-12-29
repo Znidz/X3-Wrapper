@@ -57,6 +57,8 @@ A test version for phones: Android 7 or later, 64-bit ARM. Download `X3-Wrapper.
 | Three lines, or Back | Menu. The game waits |
 | In the game's own menus | Swipe to move, tap to choose |
 
+The films at the start are skipped, so it opens on the game's menu. What the PlayStation cut off at the edges of its picture, such as the menus' patterns and the zap's rays, carries on over the whole screen.
+
 In the menu:
 
 - **Phone held**: UPRIGHT or SIDEWAYS.

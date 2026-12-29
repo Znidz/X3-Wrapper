@@ -7,3 +7,6 @@ x3wrapper
 *.state
 *.srm
 save/
+build/
+shots/
+third_party/

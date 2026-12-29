@@ -1,0 +1,261 @@
+/* The phone version (Android). Included by main.c, and only used when "phone" is 1: the handheld version runs as before.
+ *
+ *   1. prims()  looks at each shape the game is about to draw. It takes away the score and lives (we draw our own, clear of the web),
+ *               shrinks the messages so that they fit, and measures the web, so that it can fill the screen.
+ *   2. view()   works out where the game's picture goes: upright or sideways, above a FlipPad, and how much to enlarge it.
+ *   3. touch()  finger down = fire, two quick taps = jump, buttons for AUTO, ZAP and the menu. In the game's menus: swipe and tap.
+ *   4. tilt()   turns the accelerometer into the twist of the pad.
+ *   5. pick a disc image the first time (Android only).
+ */
+#ifdef __ANDROID__
+#include <jni.h>
+#include <SDL2/SDL_system.h>
+int unpack_7z(const char *file, const char *folder, volatile float *done);       /* unpack7z.c */
+static int java_int(const char *fn) { JNIEnv *e = SDL_AndroidGetJNIEnv(); jobject a = SDL_AndroidGetActivity(); jclass c = (*e)->GetObjectClass(e, a); jmethodID m = (*e)->GetStaticMethodID(e, c, fn, "()I"); int v = m ? (*e)->CallStaticIntMethod(e, c, m) : 0; if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); (*e)->DeleteLocalRef(e, c); (*e)->DeleteLocalRef(e, a); return v; }
+static void java_do(const char *fn, int n, int arg) { JNIEnv *e = SDL_AndroidGetJNIEnv(); jobject a = SDL_AndroidGetActivity(); jclass c = (*e)->GetObjectClass(e, a); jmethodID m = (*e)->GetStaticMethodID(e, c, fn, n ? "(I)V" : "()V"); if (m) { if (n) (*e)->CallStaticVoidMethod(e, c, m, arg); else (*e)->CallStaticVoidMethod(e, c, m); } if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); (*e)->DeleteLocalRef(e, c); (*e)->DeleteLocalRef(e, a); }
+#else
+static int java_int(const char *fn) { const char *s = getenv(fn); return s ? atoi(s) : 0; }              /* on a PC, for tests: rotation, cutout and heightMm from the environment */
+static void java_do(const char *fn, int n, int arg) { (void)fn; (void)n; (void)arg; }
+#endif
+
+/* ---- 1. the game's shapes. A shape is a list of 32-bit words: the first says what it is, others are places (x in the low half, y in the high half) */
+static struct { int digit, paused, words, x0, x1, y0, y1, lines; } P0, P1;      /* being counted; the last frame's */
+static float bx0 = 0, bx1 = 320, by0 = 0, by1 = 240;                            /* the part of the game's scene we enlarge to fill its picture: the web, with a margin */
+static float txt_x = 160, txt_y = 120, txt_kx = 1, txt_ky = 1; static int lift; /* where messages go, and their size */
+static const uint8_t plen[256] = { [0x02] = 2, [0x20] = 3, 3, 3, 3, 6, 6, 6, 6, 4, 4, 4, 4, 8, 8, 8, 8, 5, 5, 5, 5, 8, 8, 8, 8, 7, 7, 7, 7, 11, 11, 11, 11, 2, 2, 2, 2, 2, 2, 2, 2, [0x50] = 3, 3, 3, 3, 3, 3, 3, 3,
+    [0x60] = 2, 2, 2, 2, 3, 3, 3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2 };        /* how many more words each command has */
+static int X_(uint32_t w) { return (int16_t)(w << 5) >> 5; } static int Y_(uint32_t w) { return (int16_t)(w >> 16 << 5) >> 5; }
+static uint32_t XY(float x, float y) { const int a = (int)lrintf(clampf(x, -1000, 1000)), b = (int)lrintf(clampf(y, -1000, 1000)); return (a & 0xffff) | (uint32_t)(b & 0xffff) << 16; }
+static uint32_t cam(uint32_t w) { return XY((X_(w) - bx0) * 320 / (bx1 - bx0), (Y_(w) - by0) * 240 / (by1 - by0)); }
+static void bbox(uint32_t w) { int x = X_(w), y = Y_(w); if (x < P0.x0) P0.x0 = x; if (x > P0.x1) P0.x1 = x; if (y < P0.y0) P0.y0 = y; if (y > P0.y1) P0.y1 = y; }
+/* The game leaves out web lines below its own screen's bottom edge, though it still sends the panels between them. We show that part, so
+   low[] remembers the panels' corners down there; lines cut off at the edge are made whole, and missing ones go in where the score was. */
+static uint32_t low[24], edge[8][2], webcol; static int nlow, nedge;
+static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) return cut; const float dx = X_(cut) - X_(in), dy = Y_(cut) - Y_(in); float best = 3; uint32_t r = cut; for (int i = 0; i < nlow; i++) { const float ex = X_(low[i]) - X_(in), ey = Y_(low[i]) - Y_(in), off = fabsf(ex * dy - ey * dx) / (sqrtf(dx * dx + dy * dy) + .1f); if (ex * dx + ey * dy > 0 && off < best) { best = off; r = low[i]; } } return r; }
+static void prims(uint32_t *d, int n, const uint16_t *vram)
+{
+    (void)vram;
+    for (int i = 0; i < n;) {
+        uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60) || (c >= 0x80 && c < 0xe0) || i + l > n) return;
+        if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
+            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0;
+            if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
+            if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
+            else if (lift && !(nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239)) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
+        } else if (c >= 0x40 && c < 0x58) {                                   /* a line: the web */
+            const int q = c & 16 ? 3 : 2; if (c & 16) { P0.lines++; if (nlow) { const uint32_t a = p[1], b = p[q]; p[q] = whole_line(a, b); p[1] = whole_line(b, a); } if (!webcol) webcol = p[0] & 0xffffff; bbox(p[1]); bbox(p[q]); } if (lift) { p[1] = cam(p[1]); p[q] = cam(p[q]); }
+        } else if ((c & 0xf8) == 0x68) { if (lift) p[1] = cam(p[1]); }        /* a dot: stars and sparks */
+        else if ((c & 0xfc) == 0x64) {
+            const int x = X_(p[1]), y = Y_(p[1]), w = p[3] & 0xffff, h = p[3] >> 16; int hud = 0;
+            if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) hud = 1; else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++;
+            if (hud && lift) { memset(p, 0, l * 4); if (nedge) { nedge--; p[0] = 0x50000000 | webcol; p[1] = cam(edge[nedge][0]); p[2] = webcol; p[3] = cam(edge[nedge][1]); } }
+        }
+        i += l;
+    }
+}
+static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; }
+static void prims_end(void) { P1 = P0; lift = phone && P1.digit; }
+
+/* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
+static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l; static int land;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
+static float pad_top;                                                                                     /* the part we may use ends here, in pixels: the bottom, or a FlipPad's top edge */
+static float vsx = 1, vsy = 1, vox, voy, map_[4]; static int view_snap = 1, whole;
+struct btn { float x, y, w, h; }; static struct btn b_menu, b_auto, b_zap;
+static int flippad(void) { return O[O_PAD].v; }
+static void view_size(void)
+{
+    static int mm, cut, t; if (t-- <= 0) { mm = java_int("heightMm"); cut = java_int("cutout"); t = 60; }
+    land = SW > SH; un = (land ? SH : SW) / 400.f; pad_top = SH; in_t = land ? 0 : cut / un; in_l = land ? cut / un : 0;
+    if (flippad() && !land) {       /* an 8BitDo FlipPad: its top edge is 57 mm above the phone's bottom edge (measured on 8BitDo's drawing), and the screen starts about 3.5 mm above that */
+        float px = mm > 5000 && mm < 30000 ? SH / (mm / 100.f) : SW / 68.f; pad_top = clampf(SH - (57 + 2 - 3.5f + (O[O_PADEDGE].v - 6)) * px, SH * .41f, SH * .8f);
+    }
+    uw = SW / un; uh = pad_top / un; if (uw < 1) uw = 1;
+    b_menu = (struct btn){ uw - 62 - in_l * .4f, in_t + 8, 54, 40 }; b_auto = (struct btn){ 12 + in_l, uh - 68, 104, 54 }; b_zap = (struct btn){ uw - 116 - in_l * .4f, uh - 68, 104, 54 };
+}
+static void view(int stepped)
+{
+    const int play = ingame > .3f && P1.digit && !whole, zoom = play && O[O_PIC].v; const float W = SW, H = pad_top; static int gone;
+    float x0 = 0, x1 = 320, y0 = 0, y1 = 240; gone = playing_ && P1.lines >= 8 ? 0 : gone + stepped;
+    if (zoom && gone < 25) {
+        x0 = P1.x0; x1 = P1.x1; y0 = P1.y0; y1 = P1.y1; if (P1.lines < 8 || x1 - x0 > 700 || y1 - y0 > 500 || gone) { x0 = bx0; x1 = bx1; y0 = by0; y1 = by1; }
+        else { float mx = (x1 - x0) * .075f + 4, my = (y1 - y0) * .075f + 4; x0 -= mx; x1 += mx; y0 -= my; y1 += my; if (x1 - x0 < 150) { mx = (x0 + x1) / 2; x0 = mx - 75; x1 = mx + 75; } if (y1 - y0 < 110) { my = (y0 + y1) / 2; y0 = my - 55; y1 = my + 55; } }
+    }
+    if (stepped) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; bx0 += (x0 - bx0) * (x0 < bx0 ? r : q); bx1 += (x1 - bx1) * (x1 > bx1 ? r : q); by0 += (y0 - by0) * (y0 < by0 ? r : q); by1 += (y1 - by1) * (y1 > by1 ? r : q); }
+    /* the room for the web, in pixels */
+    const int touchy = !flippad(); float ry = in_t * un, rh = H - ry; if (play) { if (land) { rh = H; ry = 0; } else { ry = (in_t + 78) * un; rh = H - ry - (touchy ? 74 : 4) * un; } }
+    /* pixels for each step of the game's scene, across and down */
+    const float bw = bx1 - bx0, bh = by1 - by0; float sx = W / bw < rh / bh ? W / bw : rh / bh, sy = sx; if (zoom && O[O_PIC].v == 2) { if (land) sx = clampf(W * .9f / bw, sy, sy * 1.35f); else sy = clampf(rh / bh, sx, sx * 1.6f); }
+    const float px = sx * bw / 320, py = sy * bh / 240, ox = W / 2 - 160 * px, oy = ry + rh / 2 - 120 * py; const float q = view_snap ? 1 : stepped ? .2f : 0;
+    vsx += (px - vsx) * q; vsy += (py - vsy) * q; vox += (ox - vox) * q; voy += (oy - voy) * q; view_snap = 0;
+    map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
+    txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;
+}
+/* a place in the game's picture (0..1) to a place on the screen (0..1) */
+static float gx(float x) { return (x - map_[2]) / map_[0]; } static float gy(float y) { return (y - map_[3]) / map_[1]; }
+
+/* ---- 3. fingers */
+enum { R_NONE, R_FIRE, R_MENU, R_AUTO, R_ZAP, R_SWIPE, R_LIST };
+static struct finger { SDL_FingerID id; int on, role, moved; float x, y, x0, y0; Uint32 t; } F[5]; static int hold_jump, hold_zap; static Uint32 last_tap; static float tap_x, tap_y, list_y; static int queue_[8], qn, qt;
+static int inside(const struct btn *b, float x, float y, float m) { return x >= b->x - m && x < b->x + b->w + m && y >= b->y - m && y < b->y + b->h + m; }
+static void press(int bit) { if (qn < 8) queue_[qn++] = bit; }                /* press and let go, one after the other: for the game's menus */
+static uint16_t phone_bits(void)                                             /* once a step */
+{
+    uint16_t p = 0; const int play = ingame > .3f && P1.digit; if (qn) { if (qt < 4) p |= 1 << queue_[0]; if (++qt >= 8) { qt = 0; memmove(queue_, queue_ + 1, --qn * sizeof *queue_); } }
+    if (!play) { hold_jump = hold_zap = 0; return p; }
+    if (O[O_AUTO].v && !flippad()) p |= 1; for (int i = 0; i < 5; i++) if (F[i].on && F[i].role == R_FIRE) p |= 1;
+    if (hold_jump > 0) { hold_jump--; p |= 1 << 8; } if (hold_zap > 0) { hold_zap--; p |= 1 << 1; } return p;
+}
+static void list_tap(float x, float y);
+static void touch(int kind, SDL_FingerID id, float nx, float ny)              /* 0 down, 1 move, 2 up; places 0..1 */
+{
+    const float x = nx * SW / un, y = ny * SH / un; struct finger *f = 0; for (int i = 0; i < 5; i++) if (F[i].on && F[i].id == id) f = &F[i];
+    const int play = ingame > .3f && P1.digit;
+    if (kind == 0) {
+        if (!f) for (int i = 0; i < 5 && !f; i++) if (!F[i].on) f = &F[i]; if (!f) return; *f = (struct finger){ id, 1, R_NONE, 0, x, y, x, y, SDL_GetTicks() };
+        if (menu) { f->role = inside(&b_menu, x, y, 6) ? R_MENU : R_LIST; }
+        else if (inside(&b_menu, x, y, 8)) f->role = R_MENU;
+        else if (play && flippad()) f->role = R_NONE;
+        else if (play && inside(&b_auto, x, y, 4)) { f->role = R_AUTO; O[O_AUTO].v ^= 1; cfg_save(); say(O[O_AUTO].v ? "Autofire on" : "Autofire off: touch to fire"); }
+        else if (play && inside(&b_zap, x, y, 4)) { f->role = R_ZAP; hold_zap = 6; }
+        else if (play) { f->role = R_FIRE; if (f->t - last_tap < 300 && fabsf(x - tap_x) < 90 && fabsf(y - tap_y) < 90) { hold_jump = 6; last_tap = 0; if (testing) printf("double tap: jump\n"); } else { last_tap = f->t; tap_x = x; tap_y = y; } }
+        else f->role = R_SWIPE;
+    } else if (f && kind == 1) {
+        const float dx = x - f->x0, dy = y - f->y0;
+        if (f->role == R_SWIPE && (fabsf(dx) > 34 || fabsf(dy) > 34)) { press(fabsf(dx) > fabsf(dy) ? (dx < 0 ? 6 : 7) : dy < 0 ? 4 : 5); f->x0 = x; f->y0 = y; f->moved = 1; }
+        if (f->role == R_LIST) { if (f->moved || fabsf(dy) > 12) { f->moved = 1; list_y -= y - f->y; } }
+        f->x = x; f->y = y;
+    } else if (f) {
+        f->on = 0; if (f->role == R_MENU && inside(&b_menu, x, y, 20)) { menu = !menu; if (!menu) cfg_save(); }
+        if (f->role == R_SWIPE && !f->moved && SDL_GetTicks() - f->t < 700) { press(0); if (!started) press(3); }
+        if (f->role == R_LIST && !f->moved && menu) list_tap(x, y);
+    }
+}
+
+/* ---- 4. tilting */
+static SDL_Sensor *accel; static float acc_[3], tilt_x, tilt_y, rest_y = .6f; static int has_tilt;
+static void tilt_open(void) { if (SDL_InitSubSystem(SDL_INIT_SENSOR)) { printf("sensors: %s\n", SDL_GetError()); return; } for (int i = 0; i < SDL_NumSensors(); i++) if (SDL_SensorGetDeviceType(i) == SDL_SENSOR_ACCEL && !accel) accel = SDL_SensorOpen(i); printf("tilt: %s\n", accel ? SDL_SensorGetName(accel) : "no accelerometer"); }
+static void tilt_in(const float *a) { has_tilt = 1; for (int i = 0; i < 3; i++) acc_[i] += (a[i] - acc_[i]) * .45f; }
+static void tilt(void)                                                      /* once a frame: -1..1 left to right, and away from or towards you */
+{
+    static int rot, t; if (t-- <= 0) { rot = java_int("rotation"); t = 15; } if (!has_tilt) return;
+    const float g = sqrtf(acc_[0] * acc_[0] + acc_[1] * acc_[1] + acc_[2] * acc_[2]); if (g < 2) return;
+    const float sx = rot == 1 ? -acc_[1] : rot == 3 ? acc_[1] : rot == 2 ? -acc_[0] : acc_[0], sy = rot == 1 ? acc_[0] : rot == 3 ? -acc_[0] : rot == 2 ? -acc_[1] : acc_[1];     /* as the screen is turned */
+    tilt_x = -sx / g; const float py = atan2f(sy, fabsf(acc_[2]) + .01f); if (playing_) rest_y += (py - rest_y) * .01f; tilt_y = rest_y - py;
+}
+static void tilt_centre(void) { rest_y += -tilt_y; }
+static int tilt_twist(void)
+{
+    if (!has_tilt || flippad()) return 0; const float dead = sinf((1 + O[O_TDEAD].v * .7f) * .01745f), full = sinf((34 - O[O_TSPEED].v * 2.4f) * .01745f); float m = fabsf(tilt_x); if (m < dead) return 0;
+    m = powf(clampf((m - dead) / (full - dead), 0, 1), 1 + O[O_CURVE].v * .08f); const float t = TW_MIN + m * (1200 + O[O_STICK].v * 350); return (int)((tilt_x > 0) == !O[O_TREV].v ? -t : t);
+}
+static uint16_t tilt_bits(void)                                              /* the flight between levels also needs up and down */
+{
+    if (!has_tilt || flippad() || playing_ || ingame < .3f) return 0; uint16_t p = 0; const float r = O[O_TREV].v ? -tilt_x : tilt_x; if (r < -.12f) p |= 1 << 6; if (r > .12f) p |= 1 << 7; if (tilt_y > .14f) p |= 1 << 4; if (tilt_y < -.14f) p |= 1 << 5; return p;
+}
+
+/* ---- drawing over the game */
+static void textz(float x, float y, float z, const char *s) { for (; *s; s++, x += 10 * z) { int c = *s - 32; if (c > 0 && c < 96) rect(x, y, 10 * z, 20 * z, (c % 16 + .02f) / 16.f, (c / 16 + .01f) / 6.f, .96f / 16, .98f / 6); } }
+static void centre(float x, float y, float z, const char *s) { textz(x - strlen(s) * 5 * z, y, z, s); }
+static void button_draw(const struct btn *b, const char *s, int lit, float r, float g, float bl)
+{
+    box(b->x, b->y, b->w, b->h, r, g, bl, lit ? .45f : .10f); rect(b->x, b->y, b->w, 2, -1, -1, 0, 0); rect(b->x, b->y + b->h - 2, b->w, 2, -1, -1, 0, 0); rect(b->x, b->y, 2, b->h, -1, -1, 0, 0); rect(b->x + b->w - 2, b->y, 2, b->h, -1, -1, 0, 0); text_out(r, g, bl, .75f);
+    centre(b->x + b->w / 2, b->y + b->h / 2 - 13, 1.3f, s); text_out(1, 1, 1, lit ? 1 : .8f);
+}
+static void burger(void) { for (int i = 0; i < 3; i++) rect(b_menu.x + 14, b_menu.y + 9 + i * 9, 26, 3, -1, -1, 0, 0); text_out(1, 1, 1, .7f); }
+static void stars(void)                                                      /* the game's stars stop at the edges of its picture: these carry on */
+{
+    static float st[110][3]; static int init; if (!init) { init = 1; for (int i = 0; i < 110; i++) { st[i][0] = rand() % 1000 / 1000.f; st[i][1] = rand() % 1000 / 1000.f; st[i][2] = .3f + rand() % 100 / 140.f; } }
+    const float cx = gx(.5f), cy = gy(.5f), top = voy / un, bot = (voy + 240 * vsy) / un, lf = vox / un, rt = (vox + 320 * vsx) / un;
+    for (int i = 0; i < 110; i++) { float *q = st[i]; const float dx = q[0] - cx, dy = q[1] - cy; if (!menu) { q[0] += dx * .0014f * q[2]; q[1] += dy * .0014f * q[2]; } if (q[0] < 0 || q[0] > 1 || q[1] < 0 || q[1] > 1) { q[0] = rand() % 1000 / 1000.f; q[1] = rand() % 1000 / 1000.f; }
+        const float x = q[0] * uw, y = q[1] * SH / un; if (x > lf + 8 && x < rt - 8 && y > top + 10 && y < bot - 10) continue; rect(x, y, 1 + q[2], 1 + q[2], -1, -1, 0, 0); }
+    text_out(.75f, .8f, 1, .55f * ingame);
+}
+static void phone_hud(void)
+{
+    char s[64]; const float x = 14 + in_l, y = in_t + 8; const int play = ingame > .3f && P1.digit;
+    if (play) {
+        snprintf(s, sizeof s, "%ld", score); textz(x + 1, y + 1, 1.9f, s); text_out(0, 0, 0, .7f); textz(x, y, 1.9f, s); text_out(1, 1, 1, .95f);
+        for (int i = 0; i < lives && i < 8; i++) { const float a = x + 2 + i * 22, b = y + 44; rect(a, b, 4, 10, -1, -1, 0, 0); rect(a + 4, b + 7, 8, 4, -1, -1, 0, 0); rect(a + 12, b, 4, 10, -1, -1, 0, 0); } text_out(1, .9f, .15f, .95f);      /* a claw for each life */
+        snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f);
+        if (!flippad()) { button_draw(&b_auto, O[O_AUTO].v ? "AUTO ON" : "AUTO", O[O_AUTO].v, .3f, 1, .5f); button_draw(&b_zap, "ZAP", hold_zap > 0, 1, .55f, .2f); if (r16(A_ZAP) <= 0) { box(b_zap.x, b_zap.y, b_zap.w, b_zap.h, 0, 0, 0, .5f); } }
+        if (P1.paused) { centre(uw / 2, uh / 2 - 30, 3, "PAUSED"); text_out(.4f, 1, .4f, 1); }
+        if (O[O_BULLET].v && playing_ && charge < 1) { box(x, y + 62 + (land ? 24 : 0), 100, 3, 1, 1, 1, .15f); box(x, y + 62 + (land ? 24 : 0), bt_left ? bt_left * 100 / 32.f : charge * 100, 3, .3f, .8f, 1, .8f); }
+    } else if (!flippad() && SDL_GetTicks() / 600 % 8 != 7) { centre(uw / 2, uh - 40, 1, started ? "Swipe to move, tap to choose" : "Tap to start"); text_out(.6f, .75f, 1, .7f); }
+    burger();
+}
+
+/* the menu: big rows, scrolled with a finger; or with a pad */
+#define ROW 46.f
+static void list_area(float *top, float *bot) { *top = in_t + 56; *bot = uh - 8; }
+static void list_tap(float x, float y)
+{
+    float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
+}
+static void list_draw(void)
+{
+    char s[96]; float top, bot; list_area(&top, &bot); const float all = n_rows * ROW; static int was; static float glide; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0;
+    if (was != menu_at) { was = menu_at; if (menu_at * ROW < list_y) list_y = menu_at * ROW; if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
+    box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); textz(14 + in_l, in_t + 14, 1.3f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%.18s%s", mus_name, mus_mark ? " *" : ""); textz(uw - 74 - strlen(s) * 8, in_t + 20, .8f, s); text_out(1, .8f, .3f, 1); }
+    gEnable(GL_SCISSOR_TEST); gScissor(0, (int)(SH - bot * un), SW, (int)((bot - top) * un));
+    for (int k = 0; k < n_rows; k++) { const float y = top + k * ROW - list_y; if (y < top - ROW || y > bot) continue; const int i = menu_row(k), act = i >= O_N; const float hx = uw * .5f, qx = uw * .75f;
+        if (k == menu_at) box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .12f, .24f, .75f, .8f); else box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .3f, .4f, .8f, .13f);
+        const char *nm = act ? extra[i - O_N] : O[i].name; float z = 1.1f, room = (act && i != O_N ? uw : hx) - 24 - in_l; if (strlen(nm) * 10 * z > room) z = room / (strlen(nm) * 10); textz(14 + in_l, y + ROW / 2 - 10 * z, z, nm); text_out(act ? .5f : 1, 1, act ? .7f : 1, 1);
+        if (!act || i == O_N) { if (act) snprintf(s, sizeof s, "LEVEL %d", best_at + 1); else if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (i == O_PADEDGE) snprintf(s, sizeof s, "%+d mm", O[i].v - 6); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v);
+            textz(hx + 4, y + 8, 1.5f, "<"); textz(uw - 26, y + 8, 1.5f, ">"); text_out(.4f, .8f, 1, .9f); z = 1.1f; room = uw - hx - 60; if (strlen(s) * 10 * z > room) z = room / (strlen(s) * 10); centre(qx - 1, y + ROW / 2 - 10 * z, z, s); text_out(1, 1, .7f, 1); }
+    }
+    gDisable(GL_SCISSOR_TEST); textz(b_menu.x + 15, b_menu.y + 4, 1.6f, "X"); text_out(1, 1, 1, .9f);
+}
+static void phone_text(void)
+{
+    char s[96]; if (!menu && ingame > .02f) stars(); if (menu) list_draw(); else phone_hud();
+    if (O[O_FPS].v && !menu) { snprintf(s, sizeof s, "%.0f FPS %.1fms", shown_fps, work_ms); textz(uw - 8 - strlen(s) * 8, in_t + 52, .8f, s); text_out(1, 1, .3f, .8f); }
+    if (toast_t > 0) { toast_t--; const float a = clampf(toast_t / 30.f, 0, 1); float z = 1; if (strlen(toast) * 10 > uw - 30) z = (uw - 30) / (strlen(toast) * 10); const float w = strlen(toast) * 10 * z, y = menu ? uh - 44 : uh - 110; box(uw / 2 - w / 2 - 10, y, w + 20, 28, 0, 0, 0, .75f * a); centre(uw / 2, y + 14 - 10 * z, z, toast); text_out(1, 1, 1, a); }
+}
+
+/* ---- 5. the disc image */
+static int ends(const char *s, const char *e) { const size_t a = strlen(s), b = strlen(e); return a > b && !strcasecmp(s + a - b, e); }
+static void folder_clear(const char *d) { DIR *p = opendir(d); struct dirent *e; char f[600]; if (!p) return; while ((e = readdir(p))) if (e->d_name[0] != '.') { snprintf(f, sizeof f, "%s/%s", d, e->d_name); remove(f); } closedir(p); }
+static int file_has(const char *f, const char *what) { FILE *i = fopen(f, "rb"); if (!i) return 0; char *b = malloc(4 << 20); size_t n = fread(b, 1, 4 << 20, i), l = strlen(what); int ok = 0; for (size_t k = 0; k + l < n && !ok; k++) ok = b[k] == what[0] && !memcmp(b + k, what, l); free(b); fclose(i); return ok; }
+static char imp_msg[96]; static volatile float imp_done; static SDL_atomic_t imp_state;      /* 0 idle, 1 working, 2 done, 3 failed */
+static int import_run(void *u)                                                /* files/import -> game */
+{
+    (void)u; char f[600], g[600], base[300] = ""; int n = 0; mkdir("game", 0777); folder_clear("game");
+    DIR *p = opendir("import"); struct dirent *e; if (p) { while ((e = readdir(p))) { if (e->d_name[0] == '.' || !strcmp(e->d_name, "DONE")) continue; snprintf(f, sizeof f, "import/%s", e->d_name); snprintf(g, sizeof g, "game/%s", e->d_name);
+#ifdef __ANDROID__
+        if (ends(f, ".7z")) { if (!unpack_7z(f, "game", &imp_done)) snprintf(imp_msg, sizeof imp_msg, "Could not unpack that .7z file"); else n++; remove(f); continue; }
+#endif
+        if (ends(f, ".cue") || ends(f, ".bin") || ends(f, ".img") || ends(f, ".iso") || ends(f, ".chd") || ends(f, ".pbp")) { if (!rename(f, g)) n++; } } closedir(p); }
+    folder_clear("import"); int cue = 0, bins = 0; p = opendir("game"); if (p) { while ((e = readdir(p))) { if (ends(e->d_name, ".chd") || ends(e->d_name, ".pbp")) cue = 1; if (ends(e->d_name, ".cue")) cue = 1; if (ends(e->d_name, ".bin") || ends(e->d_name, ".img")) { bins++; snprintf(base, sizeof base, "%s", e->d_name); } } closedir(p); }
+    if (!cue && bins == 1) { FILE *o = fopen("game/disc.cue", "w"); if (o) { fprintf(o, "FILE \"%s\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n", base); fclose(o); cue = 1; } }       /* a .bin on its own: write the little file that describes it */
+    if (base[0]) { snprintf(f, sizeof f, "game/%s", base); if (!file_has(f, "SLUS_002.83")) snprintf(imp_msg, sizeof imp_msg, "Not the American Tempest X3 disc: it may not work"); }
+    if (!cue || !n) { if (!imp_msg[0]) snprintf(imp_msg, sizeof imp_msg, !cue && !bins && n ? "The .bin file is missing: pick both files" : "That is not a disc image"); folder_clear("game"); SDL_AtomicSet(&imp_state, 3); return 0; }
+    SDL_AtomicSet(&imp_state, 2); return 0;
+}
+static int phone_setup(void)                                                  /* the first screen: choose the disc. 1 = a game is there now */
+{
+    SDL_Thread *th_ = 0; int waiting = 0; const struct btn none = { 0 }; (void)none;
+    while (!quit) {
+        events(); menu = 0; SDL_GL_GetDrawableSize(win, &SW, &SH); view_size(); vw = uw; vh = SH / un; const struct btn b = { uw / 2 - 150, uh * .56f, 300, 64 }; int go = 0;
+        for (int i = 0; i < 5; i++) if (F[i].on && F[i].role != R_NONE) { if (inside(&b, F[i].x, F[i].y, 10)) go = 1; F[i].role = R_NONE; } for (int k = 0; k < B_N; k++) if (held[k]) { go = 1; held[k] = 0; }
+        if (go && !waiting && !SDL_AtomicGet(&imp_state)) { imp_msg[0] = 0; waiting = 1; mkdir("import", 0777); folder_clear("import"); java_do("pick", 0, 0); }
+        FILE *f; if (waiting && (f = fopen("import/ERROR", "rb"))) { char t[90] = ""; if (fgets(t, sizeof t, f)) {} fclose(f); snprintf(imp_msg, sizeof imp_msg, "%s", t); waiting = 0; folder_clear("import"); }
+        if (waiting && (f = fopen("import/DONE", "rb"))) { fclose(f); waiting = 0; imp_done = 0; SDL_AtomicSet(&imp_state, 1); th_ = SDL_CreateThread(import_run, "import", 0); }
+        const int st = SDL_AtomicGet(&imp_state); if (st >= 2) { SDL_WaitThread(th_, 0); th_ = 0; SDL_AtomicSet(&imp_state, 0); if (st == 2) { if (imp_msg[0]) say(imp_msg); return 1; } }
+        gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, SW, SH); gClearColor(.01f, 0, .06f, 1); gClear(GL_COLOR_BUFFER_BIT); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        centre(uw / 2, uh * .17f, 2.6f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); centre(uw / 2, uh * .30f, 1, "This plays your own copy of"); centre(uw / 2, uh * .30f + 24, 1, "Tempest X3 for the PlayStation."); centre(uw / 2, uh * .30f + 62, 1, "Pick the disc image: .chd, .7z, .zip,"); centre(uw / 2, uh * .30f + 86, 1, "or .bin (with its .cue if you have it)"); text_out(1, 1, 1, .9f);
+        if (waiting || st) { char s[60]; if (st) snprintf(s, sizeof s, "Unpacking %d%%", (int)(imp_done * 100)); else snprintf(s, sizeof s, "Copying%.*s", (int)(SDL_GetTicks() / 400 % 4), "..."); centre(uw / 2, b.y + 20, 1.2f, s); text_out(1, .8f, .3f, 1); } else button_draw(&b, "CHOOSE DISC IMAGE", 1, .3f, 1, .5f);
+        if (imp_msg[0]) { float z = 1; if (strlen(imp_msg) * 10 > uw - 20) z = (uw - 20) / (strlen(imp_msg) * 10); centre(uw / 2, b.y + 90, z, imp_msg); text_out(1, .5f, .4f, 1); }
+        gDisable(GL_BLEND); SDL_GL_SwapWindow(win); SDL_Delay(12);
+    }
+    return 0;
+}
+#ifdef __ANDROID__
+static void phone_files(void)                                                 /* the music's samples: from the app to its folder, once for each version */
+{
+    const char *dir = SDL_AndroidGetInternalStoragePath(); if (!dir || chdir(dir)) printf("no folder\n"); char v[40] = ""; FILE *f = fopen("music/version", "r"); if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); } if (!strcmp(v, VERSION)) return;
+    size_t n; char *list = SDL_LoadFile("music/files.txt", &n); if (!list) { printf("no list of samples\n"); return; }
+    for (char *s = strtok(list, "\r\n"); s; s = strtok(0, "\r\n")) { char p[300]; snprintf(p, sizeof p, "music/%s", s); for (char *q = p + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(p, 0777); *q = '/'; } SDL_RWops *r = SDL_RWFromFile(p, "rb"); if (!r) { printf("sample missing: %s\n", p); continue; }
+        const Sint64 k = SDL_RWsize(r); void *b = malloc(k > 0 ? k : 1); SDL_RWread(r, b, 1, k); SDL_RWclose(r); FILE *o = fopen(p, "wb"); if (o) { fwrite(b, 1, k, o); fclose(o); } free(b); }
+    SDL_free(list); if ((f = fopen("music/version", "w"))) { fputs(VERSION, f); fclose(f); }
+}
+#endif

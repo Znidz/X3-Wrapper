@@ -1,0 +1,26 @@
+diff --git a/plugins/gpulib/gpu.c b/plugins/gpulib/gpu.c
+index 4ffc813..66e25be 100644
+--- a/plugins/gpulib/gpu.c
++++ b/plugins/gpulib/gpu.c
+@@ -469,6 +469,8 @@ void GPUwriteStatus(uint32_t data)
+ #endif
+ }
+ 
++__attribute__((visibility("default"))) void (*retro_x3_prims)(uint32_t *data, int count, const uint16_t *vram);
++
+ const unsigned char cmd_lengths[256] =
+ {
+ 	0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+@@ -896,6 +898,12 @@ static noinline int do_cmd_buffer(struct psx_gpu *gpu, uint32_t *data, int count
+       continue;
+     }
+ 
++    // X3 Wrapper: a front end may look at the drawing commands, and blank some with zeros, before they are drawn
++    if (retro_x3_prims) {
++      retro_x3_prims(data + pos, count - pos, gpu->vram);
++      if (data[pos] == 0) { pos++; continue; }
++    }
++
+     if (gpu->frameskip.active && gpu->frameskip.allow)
+       pos += do_cmd_list_skip(gpu, data + pos, count - pos,
+                cycles_sum, cycles_last, &cmd);

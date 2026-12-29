@@ -21,6 +21,7 @@ for A in x86_64 arm64-v8a; do
   adb shell input keyevent HOME; sleep 3; adb shell am start -W -n $P/.X3Activity > /dev/null; sleep 4; snap 4                             # it must have saved, and show the menu
   adb shell input tap $((W*90/100)) $((H*40/100)); sleep 6; snap 5                                                                          # "Phone held": SIDEWAYS
   adb shell input tap $((H*96/100)) $((W*7/100)); sleep 5; snap 6                                                                           # close the menu
+  echo "vibrations asked for:"; (adb shell dumpsys vibrator_manager; adb logcat -d -s X3) | grep -E "$P|vibration: motor" | tail -6 | cut -c1-260
   adb shell run-as $P ls -la files files/game files/save; adb shell pidof $P > /dev/null && echo "$A: still running" || { echo "$A: NOT RUNNING"; BAD=1; }
   adb logcat -d > shots/log-$A.txt; grep -E " F |FATAL|UnsatisfiedLink|AndroidRuntime: |SDL/APP|backtrace|#0[0-9] pc" shots/log-$A.txt | cut -c20-220 | tail -50
 done

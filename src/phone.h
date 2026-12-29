@@ -138,6 +138,23 @@ static void view(int stepped)
 /* a place in the game's picture (0..1) to a place on the screen (0..1) */
 static float gx(float x) { return (x - map_[2]) / map_[0]; } static float gy(float y) { return (y - map_[3]) / map_[1]; }
 
+/* ---- the phone's motor. One thing at a time: a new one replaces what is playing, so the less important ones wait their turn or are left out. The feel of each is in X3Activity.java. */
+static int hap_kind = -1; static float hap_amp;
+static void haptic(int kind, float strength) { if (phone && O[O_HAPT].v && kind >= hap_kind) { hap_kind = kind; hap_amp = strength; } }
+static void hap_send(void)                                                    /* at most one a step */
+{
+    static const short lasts[H_N] = { 12, 16, 16, 24, 40, 70, 60, 160, 170, 330, 620, 380, 620 }, apart_[H_N] = { 28, 90, 40, 250, 60, 60, 600, 600, 80, 80, 900, 80, 300 }; static Uint32 until, seen[H_N]; static int now_kind = -1;
+    const int k = hap_kind; const Uint32 t = SDL_GetTicks(); hap_kind = -1; if (k < 0 || !O[O_HAPT].v || (seen[k] && t - seen[k] < (Uint32)apart_[k]) || (now_kind > k && (Sint32)(until - t) > 0)) return;
+    float a = hap_amp * (float[]){ 0, .42f, .7f, 1 }[O[O_HAPT].v]; if (k == H_TICK && t - seen[k] < 70) a *= .7f;                /* racing round the web: lighter, or it is only a buzz */
+    seen[k] = t ? t : 1; until = t + lasts[k]; now_kind = k; java_do("haptic", 1, k | (int)(clampf(a, .05f, 1) * 255) << 8); if (testing || getenv("X3_HAPTIC")) printf("haptic %u %d %.2f\n", t, k, a);
+}
+static void lane_feel(float at, int depth)                                    /* once a step: at = the claw's place, in lanes, or -1 when not playing. depth: 40 on the rim, less in a jump */
+{
+    static int lane = -1, up; if (at < 0) { lane = -1; up = 0; return; } if (lane < 0) lane = (int)at;
+    float d = at - (lane + .5f); if (d > 8) d -= 16; if (d < -8) d += 16; if (fabsf(d) > .56f) { lane = (int)at; if (O[O_LANES].v) haptic(H_TICK, up ? .5f : 1); }      /* a little past the line, so that resting on it does not rattle */
+    if (!up && depth < 37) { up = 1; haptic(H_JUMP, 1); } else if (up && depth >= 39) { up = 0; haptic(H_LAND, 1); }
+}
+
 /* ---- 3. fingers */
 enum { R_NONE, R_FIRE, R_MENU, R_AUTO, R_ZAP, R_SWIPE, R_LIST };
 static float thumb_dx;                                                        /* how far a firing finger has gone sideways since the last step */
@@ -161,7 +178,7 @@ static void touch(int kind, SDL_FingerID id, float nx, float ny)              /*
         if (menu) { f->role = inside(&b_menu, x, y, 6) ? R_MENU : R_LIST; }
         else if (inside(&b_menu, x, y, 8)) f->role = R_MENU;
         else if (play && flippad()) f->role = R_NONE;
-        else if (play && inside(&b_auto, x, y, 4)) { f->role = R_AUTO; O[O_AUTO].v ^= 1; cfg_save(); say(O[O_AUTO].v ? "Autofire on" : "Autofire off: touch to fire"); }
+        else if (play && inside(&b_auto, x, y, 4)) { f->role = R_AUTO; O[O_AUTO].v ^= 1; haptic(H_CLICK, 1); cfg_save(); say(O[O_AUTO].v ? "Autofire on" : "Autofire off: touch to fire"); }
         else if (play && inside(&b_zap, x, y, 4)) { f->role = R_ZAP; hold_zap = 6; }
         else if (play && P1.paused) press(3);
         else if (play) { f->role = R_FIRE; if (f->t - last_tap < 300 && fabsf(x - tap_x) < 90 && fabsf(y - tap_y) < 90) { hold_jump = 6; last_tap = 0; if (testing) printf("double tap: jump\n"); } else { last_tap = f->t; tap_x = x; tap_y = y; } }
@@ -173,7 +190,7 @@ static void touch(int kind, SDL_FingerID id, float nx, float ny)              /*
         if (f->role == R_FIRE) { if (fabsf(x - f->hx) > .7f) { thumb_dx += x - f->hx; f->hx = x; } }
         f->x = x; f->y = y;
     } else if (f) {
-        f->on = 0; if (f->role == R_MENU && inside(&b_menu, x, y, 20)) { menu = !menu; if (!menu) cfg_save(); }
+        f->on = 0; if (f->role == R_MENU && inside(&b_menu, x, y, 20)) { menu = !menu; haptic(H_CLICK, 1); hap_send(); if (!menu) cfg_save(); }
         if (f->role == R_SWIPE && !f->moved && SDL_GetTicks() - f->t < 700) { press(0); if (!started) press(3); }
         if (f->role == R_LIST && !f->moved && menu) list_tap(x, y);
     }
@@ -192,7 +209,7 @@ static void thumb(void)                                                       /*
     if (!ram || !playing_ || O[O_STEER].v || flippad()) { claw_known = 0; return; }
     const uint32_t a = r32(A_NODES) & 0x1fffff; const float now = r16(a + 0x26) + (uint16_t)r16(a + 0x28) / 65536.f; if (!claw_known) { claw_known = 1; last = now; claw_at = claw_want = now; stuck = 0; }
     float d = now - last; if (d > 4) d -= 16; if (d < -4) d += 16; claw_at += d; last = now;
-    if (was && fabsf(d) < .01f) { if (++stuck > 2) { claw_want = claw_at; stuck = 0; } } else stuck = 0;       /* the end of an open web */
+    static int edge; if (fabsf(d) > .01f) edge = 0; if (was && fabsf(d) < .01f) { if (++stuck > 2) { claw_want = claw_at; stuck = 0; if (!edge && thumb_rest < 4 && !P1.paused) { haptic(H_EDGE, 1); edge = 1; } } } else stuck = 0;       /* the end of an open web */
     if (moved) { if (thumb_rest > 7) claw_want = claw_at; claw_want = clampf(claw_want + moved, claw_at - 8, claw_at + 8); thumb_rest = 0; steered = 1; } else if (++thumb_rest == 8 || (!thumb_down && thumb_rest < 8)) { claw_want = floorf(claw_want) + .5f; thumb_rest = 8; }
     const float e = (claw_want - claw_at) * 16; const int n = (int)(fabsf(e) + .4f); static const int ax[9] = { 0, 4000, 4500, 5000, 6000, 6000, 7000, 7000, 8000 }; thumb_out = n ? (e > 0 ? -1 : 1) * ax[n > 8 ? 8 : n] : 0;
 }
@@ -271,6 +288,7 @@ static void list_area(float *top, float *bot) { *top = in_t + 56; *bot = uh - 8;
 static void list_tap(float x, float y)
 {
     float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
+    haptic(it == O_HAPT ? H_LAND : H_CLICK, 1); hap_send();          /* in the menu the game is not running, so send it now. Changing the vibration lets you feel it */
 }
 static void list_draw(void)
 {

@@ -30,16 +30,16 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.9"
+#define VERSION "0.2.10"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
 static int phone;                                            /* 1 = the Android version (phone.h) */
 
 /* ---------------------------------------------------------------- settings */
-enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BEND, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, /* phone only: */ O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, O_PAD, O_PADEDGE, O_N };
+enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BEND, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, /* phone only: */ O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, O_PAD, O_PADEDGE, O_HAPT, O_LANES, O_N };
 #define O_PHONE O_AUTO
-static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *steers[] = { "THUMB", "TILT" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
+static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *haptics[] = { "OFF", "LIGHT", "MEDIUM", "STRONG" }, *steers[] = { "THUMB", "TILT" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
 #define CUSTOM 5
 static struct opt { const char *key, *name; int v, max; const char **names; } O[O_N] = {
     { "style", "Look", 2, 5, looks }, { "trails", "Trails", 6, 10 }, { "zoom", "Trail zoom", 3, 10 }, { "colour", "Trail colour shift", 3, 10 },
@@ -47,7 +47,7 @@ static struct opt { const char *key, *name; int v, max; const char **names; } O[
     { "music", "Music", 1, 4, musics }, { "musicvol", "Music volume", 7, 10 }, { "effectsvol", "Effects volume", 7, 10 }, { "bend", "Right stick bends music", 0, 1, onoff }, { "bullet", "Bullet time", 1, 1, onoff },
     { "sharp", "Double resolution", 0, 1, onoff }, { "stick", "Stick speed", 6, 10 }, { "curve", "Stick fine control", 5, 10 }, { "reverse", "Reverse stick", 0, 1, onoff },
     { "swap", "Swap A/B and X/Y", 0, 1, onoff }, { "rumble", "Rumble", 1, 1, onoff }, { "resume", "Resume where I left off", 1, 1, onoff }, { "fps", "Show speed", 1, 1, onoff },
-    { "autofire", "Autofire", 0, 1, onoff }, { "steer", "Steer with", 0, 1, steers }, { "thumbspeed", "Thumb speed", 5, 10 }, { "picture", "Picture", 1, 1, pics }, { "turn", "Phone held", 0, 1, turns }, { "tiltspeed", "Tilt sensitivity", 5, 10 }, { "tiltdead", "Tilt dead zone", 3, 10 }, { "tiltreverse", "Reverse steering", 0, 1, onoff }, { "flippad", "FlipPad mode", 0, 1, onoff }, { "padedge", "FlipPad edge", 6, 12 } };
+    { "autofire", "Autofire", 0, 1, onoff }, { "steer", "Steer with", 0, 1, steers }, { "thumbspeed", "Thumb speed", 5, 10 }, { "picture", "Picture", 1, 1, pics }, { "turn", "Phone held", 0, 1, turns }, { "tiltspeed", "Tilt sensitivity", 5, 10 }, { "tiltdead", "Tilt dead zone", 3, 10 }, { "tiltreverse", "Reverse steering", 0, 1, onoff }, { "flippad", "FlipPad mode", 0, 1, onoff }, { "padedge", "FlipPad edge", 6, 12 }, { "vibration", "Vibration", 2, 3, haptics }, { "lanetick", "Tick on every lane", 1, 1, onoff } };
 static const int preset[CUSTOM][8] = { /* trails zoom colour glow back react scan soft */ {0,0,0,0,0,0,0,0}, {2,0,0,6,0,1,0,0}, {6,3,3,5,4,1,0,0}, {9,6,7,7,8,1,0,0}, {8,2,2,6,3,1,0,9} };
 static void use_look(int l) { O[O_LOOK].v = l; if (l < CUSTOM) for (int i = 0; i < 8; i++) O[O_TRAILS + i].v = preset[l][i]; }
 static void cfg_load(void) { FILE *f = fopen("save/settings.txt", "r"); char k[64]; int v, rev = 0; if (!f) return;
@@ -168,7 +168,10 @@ static int16_t input_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
     return 0;
 }
 static SDL_Haptic *hap;
-static void rumble(int lo, int hi, int ms) { if (!O[O_RUMBLE].v) return; if (gc) SDL_GameControllerRumble(gc, lo, hi, ms); else if (hap) SDL_HapticRumblePlay(hap, (lo > hi ? lo : hi) / 65535.f, ms); }
+/* What the phone's own motor can do. Later in the list is more important: a tick never cuts off the Superzapper. */
+enum { H_TICK, H_POP, H_CLICK, H_EDGE, H_LAND, H_JUMP, H_WARN, H_SLOW, H_GOT, H_LIFE, H_WARP, H_ZAP, H_DEATH, H_N };
+static void haptic(int kind, float strength); static void lane_feel(float at, int depth);      /* phone.h */
+static void rumble(int lo, int hi, int ms) { if (!O[O_RUMBLE].v || (phone && !gc)) return; if (gc) SDL_GameControllerRumble(gc, lo, hi, ms); else if (hap) SDL_HapticRumblePlay(hap, (lo > hi ? lo : hi) / 65535.f, ms); }
 
 /* ---------------------------------------------------------------- saves */
 static void state_save(const char *f) { size_t n = K.ssize(); void *b = malloc(n); if (K.ser(b, n)) { char t[128]; snprintf(t, sizeof t, "%s.tmp", f); FILE *o = fopen(t, "wb"); if (o) { size_t w = fwrite(b, 1, n, o); if (!fclose(o) && w == n) rename(t, f); } } free(b); }
@@ -185,7 +188,7 @@ static uint16_t px(int x, int y) { return frame[(y * fh / 240) * fw + x * fw / 3
 
 /* Where the American disc keeps things (found by comparing memory with the screen) */
 enum { A_SCORE = 0x99130,       /* one digit in each byte, ones first */ A_NODES = 0x99234, /* chain of everything on the web; the claw comes first */
-       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348 };
+       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348, A_POWER = 0x992d8 /* how many power-ups you have picked up on this level */ };
 static uint8_t *ram; static int r16(uint32_t a) { return (int16_t)(ram[a] | ram[a + 1] << 8); } static void w16(uint32_t a, int v) { ram[a] = v; ram[a + 1] = v >> 8; } static uint32_t r32(uint32_t a) { return ram[a] | ram[a + 1] << 8 | ram[a + 2] << 16 | (uint32_t)ram[a + 3] << 24; }
 static long get_score(void) { long s = 0; for (int i = 7; i >= 0; i--) s = s * 10 + (ram[A_SCORE + i] < 10 ? ram[A_SCORE + i] : 0); return s; }
 static void set_score(long s) { for (int i = 0; i < 8; i++, s /= 10) ram[A_SCORE + i] = s % 10; }
@@ -220,22 +223,23 @@ static void follow(int now)                                   /* reads the game'
     /* walk the chain: the claw, then enemies and shots */
     uint32_t n = r32(A_NODES); int claw = -1, cd = 999, near = 0; playing_ = 0;
     for (int k = 0; k < 80 && n >= 0x80085000u && n < 0x8008a000u; k++) { const uint32_t a = n & 0x1fffff; const int type = r16(a + 8), d = r16(a + 0x1e), ln = r16(a + 0x26);
-        if (!k) { claw = ln; cd = d; playing_ = type >= 12303 && type <= 12310 && cd <= 40; }
+        if (!k) { claw = ln; cd = d; playing_ = type >= 12303 && type <= 12310 && cd <= 40; if (phone) { static int dived; if (playing_ && in) dived = 0; else if (in && type >= 12303 && type <= 12310 && cd > 44 && cd < 400 && !dived) { dived = 1; haptic(H_WARP, 1); } lane_feel(playing_ && in ? ln + (uint16_t)r16(a + 0x28) / 65536.f : -1, d); } }
         else if (playing_ && type < 0) { int gap = abs(ln - claw); if (gap > 8) gap = 16 - gap; if ((type == -1 || type == -5 || type == -8) && d <= 41 && gap <= 1) near = 1; if (type == -3 && gap == 0 && d < 62) near = 1; }      /* a flipper on the rim beside you, or a shot about to land */
         n = r32(a); }
-    playing_ = playing_ && in; danger = near && playing_; away = playing_ ? 0 : away + 1;
+    playing_ = playing_ && in; { static int calm; if (near && playing_) { if (calm > 40) haptic(H_WARN, 1); calm = 0; } else calm++; } danger = near && playing_; away = playing_ ? 0 : away + 1;
     if (!in) { mus_last(0); lives = -1; if (ingame < .05f) { inlev = 0; en = 0; arrived = -1; } }
     else {
-        if (lives == lv + 1) { if (O[O_REACT].v) { flash = .55f; shock(1.6f); } rumble(0xffff, 0x8000, 350); mus_death(); en *= .3f; inlev = 0; if (testing) printf("life lost: %d\n", lv); }
-        mus_last(lv <= 1); lives = lv; if (score > last) { if (O[O_REACT].v) kick = .30f; en += .07f; } last = score;
-        if (z == zap - 1 && zap <= 1 && z >= -1) { if (O[O_REACT].v) shock(z ? .6f : 1.3f); rumble(0x6000, 0xffff, z ? 90 : 220); mus_zap(); if (testing) printf("superzapper %d\n", z); }
+        if (lives == lv + 1) { if (O[O_REACT].v) { flash = .55f; shock(1.6f); } rumble(0xffff, 0x8000, 350); haptic(H_DEATH, 1); mus_death(); en *= .3f; inlev = 0; if (testing) printf("life lost: %d\n", lv); }
+        if (lives > 0 && lv == lives + 1) haptic(H_LIFE, 1); { static int got; const int g = r16(A_POWER); if (g == got + 1 && playing_) haptic(H_GOT, 1); got = g; }
+        mus_last(lv <= 1); lives = lv; if (score > last) { if (score - last >= 40 && score - last < 100000) haptic(H_POP, score - last >= 150 ? 1 : .7f); if (O[O_REACT].v) kick = .30f; en += .07f; } last = score;
+        if (z == zap - 1 && zap <= 1 && z >= -1) { if (O[O_REACT].v) shock(z ? .6f : 1.3f); rumble(0x6000, 0xffff, z ? 90 : 220); haptic(H_ZAP, z ? .6f : 1); mus_zap(); if (testing) printf("superzapper %d\n", z); }
         if (playing_) { inlev++; if (arrived != level) { arrived = level; inlev = 0; if (r16(A_TYPE) == 4 && rs_step < 0) { best_arrive(); if (testing) printf("level %d: %ld points, %d lives\n", level + 1, score, lives); } } }
     }
     zap = z; en *= .9965f; if (en > 1) en = 1; heat = clampf((en + inlev / 2100.f) * .55f, 0, 1);
     mus_scene(O[O_MUSIC].v && started ? O[O_MUSIC].v : MM_ORIGINAL, !in ? SC_MENU : away > 20 ? SC_WARP : SC_PLAY, level < 0 ? 0 : level, heat);
     const int xo = O[O_MUSIC].v && started; if (xo != xa_off) { xa_off = xo; opts_dirty = 1; }
     /* bullet time: about a second when something is on you, then eight seconds to recharge */
-    if (bt_left > 0) { bt_left--; if (!danger && bt_left > 12) bt_left = 12; } else { charge = clampf(charge + 1 / 480.f, 0, 1); if (O[O_BULLET].v && danger && charge >= 1) { bt_left = 32; charge = 0; if (testing) printf("bullet time\n"); } }
+    if (bt_left > 0) { bt_left--; if (!danger && bt_left > 12) bt_left = 12; } else { charge = clampf(charge + 1 / 480.f, 0, 1); if (O[O_BULLET].v && danger && charge >= 1) { bt_left = 32; charge = 0; haptic(H_SLOW, 1); if (testing) printf("bullet time\n"); } }
 }
 static int phone_play(void);
 static void watch(void)                                       /* is the score on the screen? that tells play from menus and films */
@@ -524,7 +528,7 @@ static int skip_films(int f)
 static struct { SDL_Thread *t; SDL_sem *go, *done; int n, f, tests, busy, end; double ms; } W;
 static void steps_run(int n, int f, int tests)
 {
-    for (int i = 0; i < n; i++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) { thumb(); prims_start(); } K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); }
+    for (int i = 0; i < n; i++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) { thumb(); prims_start(); } K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); if (phone) hap_send(); }
 }
 static int worker(void *u) { (void)u; while (SDL_SemWait(W.go) == 0 && !W.end) { const Uint64 a = SDL_GetPerformanceCounter(); steps_run(W.n, W.f, W.tests); W.ms = (SDL_GetPerformanceCounter() - a) * 1e3 / SDL_GetPerformanceFrequency(); SDL_SemPost(W.done); } return 0; }
 static void worker_wait(void) { if (W.busy) { SDL_SemWait(W.done); W.busy = 0; } }
@@ -541,7 +545,7 @@ int main(int argc, char **argv)
     rows_make(); mkdir("save", 0777); if (phone) mkdir("bios", 0777); cfg_load(); if (O[O_LOOK].v < CUSTOM) use_look(O[O_LOOK].v);
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER)) { printf("SDL: %s\n", SDL_GetError()); if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)) return 1; }
     if (!gl_init()) return 1;
-    if (phone) { java_do("orient", 1, O[O_TURN].v); tilt_open(); if (!SDL_InitSubSystem(SDL_INIT_HAPTIC) && (hap = SDL_HapticOpen(0)) && SDL_HapticRumbleInit(hap)) hap = 0; if (access("save/rechoose", F_OK) == 0) { remove("save/rechoose"); folder_clear("game"); } }
+    if (phone) { java_do("orient", 1, O[O_TURN].v); tilt_open(); O[O_RUMBLE].name = "Controller rumble"; if (access("save/rechoose", F_OK) == 0) { remove("save/rechoose"); folder_clear("game"); } }
     char game[600]; if (phone) while (!quit && !find_game(game, sizeof game)) if (!phone_setup()) break;
     if (phone && quit) { SDL_Quit(); return 0; }
     if (!find_game(game, sizeof game)) { message("TEMPEST X3 DISC NOT FOUND", "Put your disc image (.chd, or .cue and .bin)", "in the x3wrapper/game folder or roms/psx."); return 1; }

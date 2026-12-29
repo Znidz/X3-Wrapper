@@ -19,7 +19,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.libsdl.app.SDLActivity;
 
-/** The only Java of the app: the file picker, which way up the screen is, and full screen. Everything else is in C (src). */
+/** The only Java of the app: the file picker, which way up the screen is, full screen, and the motor. Everything else is in C (src). */
 public class X3Activity extends SDLActivity {
     private static X3Activity me;
     private static final int PICK = 7301;
@@ -63,6 +63,56 @@ public class X3Activity extends SDLActivity {
 
     /** Called from C: millimetres of screen, times a hundred, from top to bottom as it is held upright. */
     public static int heightMm() { android.util.DisplayMetrics d = new android.util.DisplayMetrics(); if (me == null) return 0; me.getWindowManager().getDefaultDisplay().getRealMetrics(d); return (int) (Math.max(d.heightPixels / d.ydpi, d.widthPixels / d.xdpi) * 2540); }
+
+    /* ---- the motor. The order is that of the list in src/main.c. For each: how long (ms) and how hard (0..255), in turns. */
+    private static final int[][][] FEEL = {
+        { { 9 }, { 90 } },                                              // a lane crossed
+        { { 12 }, { 120 } },                                            // something shot
+        { { 14 }, { 130 } },                                            // a button on the screen
+        { { 22 }, { 170 } },                                            // the end of an open web
+        { { 32 }, { 210 } },                                            // landing from a jump
+        { { 15, 20, 25 }, { 60, 110, 40 } },                            // a jump
+        { { 18, 30, 18 }, { 150, 0, 150 } },                            // something on the rim beside you
+        { { 40, 50, 60 }, { 150, 90, 40 } },                            // bullet time
+        { { 14, 50, 14, 50, 34 }, { 110, 0, 150, 0, 220 } },            // a power-up
+        { { 30, 70, 30, 70, 110 }, { 150, 0, 180, 0, 230 } },           // an extra life
+        { { 100, 100, 100, 100, 100, 90 }, { 25, 50, 85, 125, 170, 230 } },      // off down the web to the next level
+        { { 60, 50, 60, 60, 70, 80 }, { 255, 200, 150, 105, 65, 30 } },          // the Superzapper
+        { { 90, 50, 160, 120, 140 }, { 255, 0, 255, 130, 50 } },                 // a life lost
+    };
+    private static android.os.Handler motor; private static android.os.Vibrator vib; private static boolean levels, prims;
+    private static final android.media.AudioAttributes GAME = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+
+    /** Called from C: what (the low eight bits) and how strong (the next eight). On a thread of its own, so the game never waits for it. */
+    public static void haptic(final int code) {
+        if (me == null) return;
+        if (motor == null) {
+            vib = (android.os.Vibrator) me.getSystemService(VIBRATOR_SERVICE); if (vib == null || !vib.hasVibrator()) vib = null;
+            levels = vib != null && android.os.Build.VERSION.SDK_INT >= 26 && vib.hasAmplitudeControl();
+            prims = vib != null && android.os.Build.VERSION.SDK_INT >= 30 && vib.areAllPrimitivesSupported(android.os.VibrationEffect.Composition.PRIMITIVE_TICK, android.os.VibrationEffect.Composition.PRIMITIVE_CLICK);
+            android.util.Log.i("X3", "vibration: motor " + (vib != null) + ", levels " + levels + ", crisp clicks " + prims);
+            android.os.HandlerThread t = new android.os.HandlerThread("motor", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY); t.start(); motor = new android.os.Handler(t.getLooper());
+        }
+        if (vib != null) motor.post(() -> { try { feel(code & 255, (code >> 8 & 255) / 255f); } catch (Exception e) { } });
+    }
+
+    private static void feel(int k, float s) {
+        if (k >= FEEL.length) return;
+        if (prims && k < 5) {                                           // the short ones: phones with a good motor have them ready made, and crisp
+            boolean tick = k < 2; float[] by = { .55f, .8f, .5f, .75f, 1f };
+            vib.vibrate(android.os.VibrationEffect.startComposition().addPrimitive(tick ? android.os.VibrationEffect.Composition.PRIMITIVE_TICK : android.os.VibrationEffect.Composition.PRIMITIVE_CLICK, Math.min(1f, by[k] * s)).compose(), GAME);
+            return;
+        }
+        int[] ms = FEEL[k][0], hard = FEEL[k][1]; int n = ms.length;
+        if (levels) {
+            long[] t = new long[n]; int[] a = new int[n];
+            for (int i = 0; i < n; i++) { t[i] = ms[i]; a[i] = hard[i] == 0 ? 0 : Math.max(1, Math.min(255, Math.round(hard[i] * s))); }
+            vib.vibrate(android.os.VibrationEffect.createWaveform(t, a, -1), GAME);
+        } else {                                                        // a simple motor is only on or off: weaker is shorter. Off, on, off, on...
+            long[] t = new long[2 * n]; for (int i = 0; i < n; i++) { long on = hard[i] == 0 ? 0 : Math.max(8, Math.round(ms[i] * Math.min(1f, (.35f + .65f * s) * (.4f + .6f * hard[i] / 255f)))); t[2 * i + 1] = on; t[2 * i] = i == 0 ? 0 : ms[i - 1] - t[2 * i - 1]; if (t[2 * i] < 0) t[2 * i] = 0; }
+            if (android.os.Build.VERSION.SDK_INT >= 26) vib.vibrate(android.os.VibrationEffect.createWaveform(t, -1), GAME); else vib.vibrate(t, -1, GAME);
+        }
+    }
 
     /** Called from C: choose the disc image. The files are copied to files/import, then files/import/DONE appears (or ERROR). */
     public static void pick() {

@@ -63,6 +63,7 @@ In the menu:
 
 - **Phone held**: UPRIGHT or SIDEWAYS.
 - **Picture**: FILL makes the web as big as the screen allows without stretching it, WHOLE shows the game's picture as it was.
+- **Vibration**: OFF, LIGHT, MEDIUM or STRONG. You feel each line of the web you cross, jumps and landings, kills, power-ups, the Superzapper, a flipper beside you on the rim, and more. **Tick on every lane** turns off just the first of those.
 - **Steer with**: THUMB, or TILT to steer by tilting the phone. **Thumb speed**, **Tilt sensitivity**, **Tilt dead zone** and **Reverse steering** adjust them.
 - **FlipPad mode**: for an 8BitDo FlipPad. The game stays above the pad and the pad's buttons play. It turns on by itself if the pad gives its name. **FlipPad edge** moves the picture's lower edge by up to 6 mm.
 

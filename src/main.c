@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.10"
+#define VERSION "0.2.11"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -188,7 +188,7 @@ static uint16_t px(int x, int y) { return frame[(y * fh / 240) * fw + x * fw / 3
 
 /* Where the American disc keeps things (found by comparing memory with the screen) */
 enum { A_SCORE = 0x99130,       /* one digit in each byte, ones first */ A_NODES = 0x99234, /* chain of everything on the web; the claw comes first */
-       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348, A_STATE = 0x992a4, /* what the game is doing: 0x2012 = sliding to the level before, 0x2002 = level chosen */ A_MODE = 0x992fe, A_CLAW = 0x99120, A_POWER = 0x992d8 /* how many power-ups you have picked up on this level */ };
+       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348, A_STATE = 0x992a4, /* what the game is doing: 0x2012 = sliding to the level before, 0x2002 = level chosen */ A_MODE = 0x992fe, A_CLAW = 0x99120, A_PAUSED = 0x991f6, A_POWER = 0x992d8 /* how many power-ups you have picked up on this level */ };
 static uint8_t *ram; static int r16(uint32_t a) { return (int16_t)(ram[a] | ram[a + 1] << 8); } static void w16(uint32_t a, int v) { ram[a] = v; ram[a + 1] = v >> 8; } static uint32_t r32(uint32_t a) { return ram[a] | ram[a + 1] << 8 | ram[a + 2] << 16 | (uint32_t)ram[a + 3] << 24; }
 static long get_score(void) { long s = 0; for (int i = 7; i >= 0; i--) s = s * 10 + (ram[A_SCORE + i] < 10 ? ram[A_SCORE + i] : 0); return s; }
 static void set_score(long s) { for (int i = 0; i < 8; i++, s /= 10) ram[A_SCORE + i] = s % 10; }
@@ -244,9 +244,10 @@ static void follow(int now)                                   /* reads the game'
     if (bt_left > 0) { bt_left--; if (!danger && bt_left > 12) bt_left = 12; } else { charge = clampf(charge + 1 / 480.f, 0, 1); if (O[O_BULLET].v && danger && charge >= 1) { bt_left = 32; charge = 0; haptic(H_SLOW, 1); if (testing) printf("bullet time\n"); } }
 }
 static int phone_play(void);
+static int P1_paused(void); static void rec_add(void);
 static void watch(void)                                       /* is the score on the screen? that tells play from menus and films */
 {
-    if (!fresh || fw < 256) return;
+    if (!fresh || fw < 256) return; if (!(phone && P1_paused()) && !(ram && r16(A_PAUSED))) rec_add();
     int grey = 0, other = 0, bar = 0;
     for (int y = 17; y < 31; y++) for (int x = 24; x < 38; x++) { int c = px(x, y), r = c >> 11, g = c >> 6 & 31, b = c & 31; if (r > 12 && abs(r - g) < 5 && abs(g - b) < 6) grey++; }
     for (int y = 8; y < 14; y++) for (int x = 24; x < 120; x += 2) { int c = px(x, y); if ((c >> 11) > 14 && (c >> 6 & 31) > 14) other++; }
@@ -338,23 +339,47 @@ static void rows_make(void)
     for (int i = 0; i < O_PHONE; i++) rows[n_rows++] = i;
 }
 #define MENU_N n_rows
-#define ROWS 19
+#define ROWS (previewing ? 6 : 18)
 static int menu_row(int i) { return rows[i]; }
 static double shown_fps, work_ms; static float uw_(void), uh_(void);
 static void menu_do(int b); static void phone_text(void);
+/* What each line of the menu does, in the same order as the settings and then the actions */
+static const char *const help[O_N] = {
+    "A ready-made mix of the eight effects below", "Moving things leave fading ghosts behind them", "The ghosts stream outwards, as if down a tunnel", "The ghosts drift through the rainbow as they fade", "Bright things shine onto what is around them", "Slow patterns behind the web, new on each level", "Ripples and flashes when you zap, score or die", "Dark lines across the picture, like an old TV", "Blurs the ghosts into smoke. Needs Trails, Glow",
+    "New tunes made as you play, or the game's own", "How loud the music is", "How loud the game's sounds are", "Push the right stick to twist the tune", "Time slows for a second when you are in danger", "Sharper web and shapes. Off if it slows down", "How fast the claw goes with the stick right over", "Higher: gentler for small moves of the stick", "Left goes right, and right goes left", "For consoles with the buttons the other way round", "Shakes when you zap or lose a life", "Carry on from where you were when you quit", "Shows how fast the game is running",
+    "Fires all the time, without touching", "Slide your thumb, or tilt the phone", "How far the claw goes for each slide of your thumb", "FILL enlarges the web to fit the screen", "Which way up you hold the phone", "How far the claw goes for each tilt", "How far you must tilt before the claw moves", "Swaps left and right", "For an 8BitDo FlipPad clipped to the phone", "Moves the picture's end up or down to meet the pad", "How strongly the phone buzzes. Try it here", "A small tick for each line of the web you cross" };
+static const char *const extra_help[] = { "Start at your best level, with that score and lives", "Keeps this tune, and makes more like it", "Throws this tune away and starts another", "Remembers this exact moment", "Returns to the moment you last saved", "As if you had switched it off and on", "Saves and closes the game", "Sets level to how you hold the phone now", "Use another copy of the game" };
+/* The effects can be tried in the menu: the last two and a half seconds of your game go round and round, with the settings as they now are */
+#define RECS 75
+static struct { int n, at, live, t; uint16_t px[RECS][320 * 240]; float part[RECS][4]; uint16_t *keep; int kw, kh; float view[4]; } rec; static int previewing; static float menu_low;
+static void rec_view(float *b, int set);                      /* phone.h: which part of the scene the picture shows */
+static void rec_add(void)                                     /* once a step: every other picture, at the game's own size */
+{
+    static int odd; if ((odd ^= 1) || fw < 256 || fh < 200) return; uint16_t *o = rec.px[rec.at]; const int sx = fw * 65536 / 320; for (int y = 0; y < 240; y++) { const uint16_t *i = frame + y * fh / 240 * fw; if (fw == 320) memcpy(o + y * 320, i, 640); else for (int x = 0; x < 320; x++) o[y * 320 + x] = i[x * sx >> 16]; }
+    if (phone) rec_view(rec.part[rec.at], 0); rec.at = (rec.at + 1) % RECS; if (rec.n < RECS) rec.n++;
+}
+static int preview(void)                                      /* before each drawing. 1 = there is a new picture to show */
+{
+    const int it = menu && menu_at < n_rows ? rows[menu_at] : -1, want = it >= O_LOOK && it <= O_SOFT && rec.n > 20; menu_low += ((want ? 1 : 0) - menu_low) * .2f;
+    if (want && !previewing) { previewing = 1; rec.t = 0; rec.kw = fw; rec.kh = fh; rec.keep = malloc(fw * fh * 2); if (rec.keep) memcpy(rec.keep, frame, fw * fh * 2); if (phone) rec_view(rec.view, 2); }
+    if (!want) { if (previewing) { previewing = 0; if (rec.keep) { fw = rec.kw; fh = rec.kh; memcpy(frame, rec.keep, fw * fh * 2); free(rec.keep); rec.keep = 0; fresh = 1; } if (phone) rec_view(rec.view, 1); } return 0; }
+    const int k = rec.t++ / 2 % rec.n, i = (rec.at - rec.n + k + RECS) % RECS; memcpy(frame, rec.px[i], sizeof rec.px[i]); fw = 320; fh = 240; fresh = 1; if (phone) rec_view(rec.part[i], 1);
+    if (it == O_REACT && O[O_REACT].v && rec.t % 75 == 20) { flash = .4f; shock(1.4f); } return 1;
+}
 static void draw_text(void)
 {
     vw = 640; vh = 480; if (phone) { vw = uw_(); vh = uh_(); }
     gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); char s[96]; if (phone) { phone_text(); gDisable(GL_BLEND); return; }
     if (menu) {
-        box(60, 10, 520, 460, .01f, .01f, .06f, .86f); box(60, 10, 520, 3, .2f, 1, .5f, 1);
-        text(80, 18, "X3 WRAPPER " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
-        static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1;
-        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = 46 + (k - top) * 21; if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
+        const float py = 10 + (previewing ? 268 * clampf(menu_low * 1.05f, 0, 1) : 0), y0 = previewing ? py + 12 : 46; box(60, py, 520, 470 - py, .01f, .01f, .06f, .86f); box(60, py, 520, 3, .2f, 1, .5f, 1);
+        if (previewing) goto rows; text(80, 18, "X3 WRAPPER " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
+        rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
+        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
             text(80, y, i < O_N ? O[i].name : extra[i - O_N]);
             if (i == O_N) { snprintf(s, sizeof s, "< LEVEL %d >  %ld  x%d", best_at + 1, best_score[best_at], best_lives[best_at] ? best_lives[best_at] : 3); text(250, y, s); }
             if (i < O_N) { if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v); text(400, y, s); }
             text_out(i >= O_N && i < O_N + 3 ? .5f : 1, 1, i >= O_N && i < O_N + 3 ? .7f : 1, k == menu_at ? 1 : .8f); }
+        { const int it = menu_row(menu_at); text(80, 427, it < O_N ? help[it] : extra_help[it - O_N]); text_out(1, .9f, .5f, 1); }
         if (top + ROWS < MENU_N) { text(540, 449, "more"); text_out(1, .8f, .3f, 1); }
         text(80, 449, "D-pad: change   A: choose   B: back"); text_out(.6f, .7f, 1, 1);
     }
@@ -385,7 +410,7 @@ static void draw(int stepped)
 {
     static int cur; static float t, hue; int tr = no_trails ? 0 : O[O_TRAILS].v, gl = O[O_GLOW].v, bk = O[O_BACK].v, so = tr && gl ? O[O_SOFT].v : 0; const float soft = so * .1f * ingame; gDisable(GL_BLEND);
     int W, H; SDL_GL_GetDrawableSize(win, &W, &H); static int lw, lh; float cx = .5f, cy = .55f, wx = wave_x, wy = wave_y; const float ax = (float)W / (H ? H : 1), ls = W < H ? W : H;
-    if (phone) { SW = W; SH = H; if (W != lw || H != lh || !fb[0].t) { lw = W; lh = H; const float k = 288 / ls; targets((int)(W * k) & ~3, (int)(H * k) & ~3); view_snap = 1; } view_size(); view(stepped); cx = gx(.5f); cy = gy(.5f); wx = cx; wy = cy; if (stepped) wheel_draw(W, H); bind(6, fb[F_WHEEL + wheel_now].t); }
+    if (phone) { SW = W; SH = H; if (W != lw || H != lh || !fb[0].t) { lw = W; lh = H; const float k = 288 / ls; targets((int)(W * k) & ~3, (int)(H * k) & ~3); view_snap = 1; } view_size(); view(stepped); cx = gx(.5f); cy = gy(.5f); wx = cx; wy = cy; if (stepped) { if (previewing) { memset(n_, 0, sizeof n_); memset(m_, 0, sizeof m_); memset(h_, 0, sizeof h_); memset(dim_, 0, sizeof dim_); for (int i = 0; i < 3; i++) spr_[i].n = 0; } wheel_draw(W, H); } bind(6, fb[F_WHEEL + wheel_now].t); }
     if (fresh) { bind(0, tex_game); if (!tex_game || tw != fw || th != fh) { tex_game = tex_game ? tex_game : texture(fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame, 1); gTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, fw, fh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); tw = fw; th = fh; }
         else gTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); fresh = 0; }
     if (stepped) {
@@ -400,12 +425,12 @@ static void draw(int stepped)
     }
     static int odd; odd ^= 1; if (bk && ingame > .02f && (phone || odd)) { into(F_BACK); gUseProgram(pr_back); phone_asp(pr_back, W / ls * 1.1f, H / ls * 1.1f); gUniform1f(U(pr_back, "t"), fmodf(t, 628.318f)); gUniform1f(U(pr_back, "beat"), beat); gUniform1f(U(pr_back, "h"), fmodf(hue + level * .13f, 1)); gUniform1f(U(pr_back, "kind"), level % 5); quad(); }
     int h = H, w = H * 4 / 3; if (w > W) { w = W; h = W * 3 / 4; } if (phone) { w = W; h = H; }
-    gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, W, H); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gViewport((W - w) / 2, (H - h) / 2, w, h);
+    gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, W, H); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gViewport((W - w) / 2, (H - h) / 2 + (phone ? 0 : (int)(h * .2f * menu_low)), w, h);
     int wv = wave_r < 1.6f && wave_a > .02f; GLuint p = pr_mix[wv | (O[O_SCAN].v ? 2 : 0) | (so ? 4 : 0)]; gUseProgram(p); gUniform2f(U(p, "flip"), 1, 0); phone_set(p); phone_asp(p, ax, 1);
     bind(1, fb[cur].t); bind(2, fb[F_G0].t); bind(3, fb[F_W0].t); bind(4, fb[F_BACK].t); bind(0, tex_game);
     float gk = gl * .085f * (.35f + .65f * ingame) * (1 + kick + beat * .35f * (bk > 0)); gUniform4f(U(p, "amt"), tr ? ingame * (.45f + tr * .04f) : 0, gl ? gk : 0, gl ? gk * .8f : 0, bk ? bk * .055f * ingame : 0);
     gUniform4f(U(p, "fx"), flash, kick * .25f, O[O_SCAN].v * .12f, fw > 400 ? 1 : 0); gUniform4f(U(p, "wave"), wx, wy, wave_r, wave_a); gUniform2f(U(p, "res"), fw, fh); gUniform1f(U(p, "soft"), soft); gUniform1f(U(p, "slow"), clampf((1 - slow) * 1.8f, 0, 1)); quad();
-    draw_text();
+    gViewport((W - w) / 2, (H - h) / 2, w, h); draw_text();
 }
 
 /* ---------------------------------------------------------------- menu */
@@ -574,10 +599,10 @@ int main(int argc, char **argv)
             if (adev && o < 6 && f >= 6) SDL_PauseAudioDevice(adev, 0);
             if (f % 600 == 599) card_save();
         }
-        static int shown; const Uint64 d0 = SDL_GetPerformanceCounter(); ns += steps; draw((apart ? shown : steps) > 0); shown = steps; const double dm = (SDL_GetPerformanceCounter() - d0) * 1000 / hz; dsum += dm;
+        static int shown; const Uint64 d0 = SDL_GetPerformanceCounter(); ns += steps; { const int again = preview(); draw(again || (apart ? shown : steps) > 0); } shown = steps; const double dm = (SDL_GetPerformanceCounter() - d0) * 1000 / hz; dsum += dm;
         if (tests && getenv("X3_SAVE") && f == tests - 1) state_save(getenv("X3_SAVE"));
         if (tests && getenv("X3_BEST") && f == (tests < 800 ? tests / 2 : 300) && rs_step < 0) { best_at = best_top; restart_best(best_at); }
-        if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; menu_at = 2; draw(0); shot("shots/menu.ppm"); menu = 0; }
+        if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; const int from = atoi(getenv("X3_MENU")); for (int m = 0; m < 3; m++) { menu_at = m ? from + m : from; for (int i = 0; i < 90; i++) { SDL_Event e; while (SDL_PollEvent(&e)) {} const int a = preview(); draw(a); if (i < 89) SDL_GL_SwapWindow(win); } char s[40]; snprintf(s, sizeof s, "shots/menu%d.ppm", m); shot(s); } menu = 0; }
         if (tests && f % every == 0) { char s[64]; snprintf(s, sizeof s, "shots/%05d.ppm", f); shot(s); }
         if (tests && f >= tests) break;
         const Uint64 p0 = SDL_GetPerformanceCounter(); if (apart && steps) { W.n = steps; W.f = f - steps; W.tests = tests; W.busy = 1; SDL_SemPost(W.go); }

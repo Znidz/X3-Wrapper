@@ -171,17 +171,19 @@ static void view_size(void)
     uw = SW / un; uh = pad_top / un; if (uw < 1) uw = 1;
     b_menu = (struct btn){ uw - 62 - in_l * .4f, in_t + 8, 54, 40 }; b_auto = (struct btn){ 12 + in_l, uh - 68, 104, 54 }; b_zap = (struct btn){ uw - 116 - in_l * .4f, uh - 68, 104, 54 };
 }
+static void rec_view(float *b, int what) { if (!what) memcpy(b, ub[shown_lag], sizeof ub[0]); else if (what == 2) { b[0] = bx0; b[1] = bx1; b[2] = by0; b[3] = by1; } else { bx0 = b[0]; bx1 = b[1]; by0 = b[2]; by1 = b[3]; for (int i = 0; i < 4; i++) memcpy(ub[i], b, sizeof ub[0]); } }
+static float preview_top(void) { return in_t + (uh - in_t) * (land ? .5f : .56f); }      /* while trying an effect the list begins here, and the picture is above it */
 static void view(int stepped)
 {
-    const int play = ingame > .3f && P1.digit && !whole, zoom = play && O[O_PIC].v; const float W = SW, H = pad_top; static int gone;
+    const int play = ingame > .3f && P1.digit && !whole, zoom = play && O[O_PIC].v; const float W = SW, H = previewing ? preview_top() * un : pad_top; static int gone;
     float x0 = 0, x1 = 320, y0 = 0, y1 = 240; gone = playing_ && P1.lines >= 8 ? 0 : gone + stepped;
     if (zoom && gone < 25) {
         x0 = P1.x0; x1 = P1.x1; y0 = P1.y0; y1 = P1.y1; if (P1.lines < 8 || x1 - x0 > 700 || y1 - y0 > 500 || gone) { x0 = bx0; x1 = bx1; y0 = by0; y1 = by1; }
         else { float mx = (x1 - x0) * .075f + 4, my = (y1 - y0) * .075f + 4; x0 -= mx; x1 += mx; y0 -= my; y1 += my; if (x1 - x0 < 150) { mx = (x0 + x1) / 2; x0 = mx - 75; x1 = mx + 75; } if (y1 - y0 < 110) { my = (y0 + y1) / 2; y0 = my - 55; y1 = my + 55; } }
     }
-    if (stepped) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; bx0 += (x0 - bx0) * (x0 < bx0 ? r : q); bx1 += (x1 - bx1) * (x1 > bx1 ? r : q); by0 += (y0 - by0) * (y0 < by0 ? r : q); by1 += (y1 - by1) * (y1 > by1 ? r : q); }
+    if (stepped && !previewing) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; bx0 += (x0 - bx0) * (x0 < bx0 ? r : q); bx1 += (x1 - bx1) * (x1 > bx1 ? r : q); by0 += (y0 - by0) * (y0 < by0 ? r : q); by1 += (y1 - by1) * (y1 > by1 ? r : q); }
     /* the room for the web, in pixels */
-    const int touchy = !flippad(); float ry = in_t * un, rh = H - ry; if (play) { if (land) { rh = H; ry = 0; } else { ry = (in_t + 78) * un; rh = H - ry - (touchy ? 74 : 4) * un; } }
+    const int touchy = !flippad() && !previewing; float ry = in_t * un, rh = H - ry; if (play) { if (land) { rh = H; ry = 0; } else { ry = (in_t + 78) * un; rh = H - ry - (touchy ? 74 : 4) * un; } }
     /* pixels for each step of the game's scene: the same across and down, so a circle stays a circle */
     static float sc, mid_y; const float bw = bx1 - bx0, bh = by1 - by0, want = W / bw < rh / bh ? W / bw : rh / bh, q = view_snap ? 1 : stepped ? .2f : 0; sc += (want - sc) * q; mid_y += (ry + rh / 2 - mid_y) * q; view_snap = 0;
     const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
@@ -345,7 +347,8 @@ static void phone_hud(void)
 
 /* the menu: big rows, scrolled with a finger; or with a pad */
 #define ROW 46.f
-static void list_area(float *top, float *bot) { *top = in_t + 56; *bot = uh - 8; }
+static int P1_paused(void) { return P1.paused; }
+static void list_area(float *top, float *bot) { *top = previewing ? preview_top() : in_t + 56; *bot = uh - 46; }
 static void list_tap(float x, float y)
 {
     float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
@@ -354,8 +357,8 @@ static void list_tap(float x, float y)
 static void list_draw(void)
 {
     char s[96]; float top, bot; list_area(&top, &bot); const float all = n_rows * ROW; static int was; static float glide; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0;
-    if (was != menu_at) { was = menu_at; if (menu_at * ROW < list_y) list_y = menu_at * ROW; if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
-    box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); textz(14 + in_l, in_t + 10, 1.3f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); textz(14 + in_l, in_t + 39, .75f, s); text_out(1, .8f, .3f, 1); }
+    static int low; if (was != menu_at || low != previewing) { was = menu_at; if (low != previewing && previewing) list_y = (menu_at - 1) * ROW; low = previewing; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0; if (menu_at * ROW < list_y) list_y = menu_at * ROW; if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
+    if (previewing) { box(0, top - 6, uw, SH / un - top + 6, .01f, .01f, .06f, .84f); box(0, top - 6, uw, 2, .2f, 1, .5f, .9f); } else box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); if (!previewing) { textz(14 + in_l, in_t + 10, 1.3f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); textz(14 + in_l, in_t + 39, .75f, s); text_out(1, .8f, .3f, 1); } }
     gEnable(GL_SCISSOR_TEST); gScissor(0, (int)(SH - bot * un), SW, (int)((bot - top) * un));
     for (int k = 0; k < n_rows; k++) { const float y = top + k * ROW - list_y; if (y < top - ROW || y > bot) continue; const int i = menu_row(k), act = i >= O_N; const float hx = uw * .5f, qx = uw * .75f;
         if (k == menu_at) box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .12f, .24f, .75f, .8f); else box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .3f, .4f, .8f, .13f);
@@ -363,7 +366,8 @@ static void list_draw(void)
         if (!act || i == O_N) { if (act) snprintf(s, sizeof s, "LEVEL %d", best_at + 1); else if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (i == O_PADEDGE) snprintf(s, sizeof s, "%+d mm", O[i].v - 6); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v);
             textz(hx + 4, y + 8, 1.5f, "<"); textz(uw - 26, y + 8, 1.5f, ">"); text_out(.4f, .8f, 1, .9f); z = 1.1f; room = uw - hx - 60; if (strlen(s) * 10 * z > room) z = room / (strlen(s) * 10); centre(qx - 1, y + ROW / 2 - 10 * z, z, s); text_out(1, 1, .7f, 1); }
     }
-    gDisable(GL_SCISSOR_TEST); textz(b_menu.x + 15, b_menu.y + 4, 1.6f, "X"); text_out(1, 1, 1, .9f);
+    gDisable(GL_SCISSOR_TEST); { const int it = menu_row(menu_at); const char *h = it < O_N ? help[it] : extra_help[it - O_N]; const float room = (uw - 24 - in_l) / 9; char a[64]; int n = strlen(h); if (n > room) { n = room; while (n > 0 && h[n] != ' ') n--; } snprintf(a, sizeof a, "%.*s", n, h); textz(12 + in_l, bot + (h[n] ? 3 : 12), .9f, a); if (h[n]) textz(12 + in_l, bot + 23, .9f, h + n + 1); text_out(1, .9f, .5f, 1); }
+    textz(b_menu.x + 15, b_menu.y + 4, 1.6f, "X"); text_out(1, 1, 1, .9f);
 }
 static void phone_text(void)
 {

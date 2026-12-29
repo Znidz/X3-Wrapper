@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.7"
+#define VERSION "0.2.8"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -52,11 +52,14 @@ static const int preset[CUSTOM][8] = { /* trails zoom colour glow back react sca
 static void use_look(int l) { O[O_LOOK].v = l; if (l < CUSTOM) for (int i = 0; i < 8; i++) O[O_TRAILS + i].v = preset[l][i]; }
 static void cfg_load(void) { FILE *f = fopen("save/settings.txt", "r"); char k[64]; int v, rev = 0; if (!f) return;
     while (fscanf(f, "%63s %d", k, &v) == 2) for (int i = 0; i < O_N; i++) if (!strcmp(k, O[i].key)) O[i].v = v < 0 ? 0 : v > O[i].max ? O[i].max : v; else if (!strcmp(k, "revision")) rev = v; fclose(f);
-    if (rev < 1 && !phone) O[O_SHARP].v = 0; }                /* up to 0.2 double resolution was on, which is too much for an R36S: turn it off once */
-static void cfg_save(void) { FILE *f = fopen("save/settings.txt", "w"); if (!f) return; fprintf(f, "revision 1\n"); for (int i = 0; i < O_N; i++) fprintf(f, "%s %d\n", O[i].key, O[i].v); fclose(f); }
+    if (rev < 1 && !phone) O[O_SHARP].v = 0;
+    if (rev < 2 && !phone && O[O_LOOK].v == CUSTOM && !O[O_TRAILS].v) for (int l = 1; l < CUSTOM; l++) { int same = 1; for (int i = 1; i < 8; i++) same &= O[O_TRAILS + i].v == preset[l][i]; if (same) use_look(l); }      /* 0.2.5 could switch the trails off by itself, and saved that: put them back */
+    }                /* up to 0.2 double resolution was on, which is too much for an R36S: turn it off once */
+static void cfg_save(void) { FILE *f = fopen("save/settings.txt", "w"); if (!f) return; fprintf(f, "revision 2\n"); for (int i = 0; i < O_N; i++) fprintf(f, "%s %d\n", O[i].key, O[i].v); fclose(f); }
 
 /* ---------------------------------------------------------------- shared state */
 static int skipping;                                         /* more than 0 while we hurry past the films at the start: how many more steps we will try */
+static int no_trails;                                        /* 1 = left out for now, to keep up. Not saved */
 static int quit, menu, menu_at, opts_dirty = 1, started, xa_off; static char toast[80]; static int toast_t;
 static void say(const char *s) { snprintf(toast, sizeof toast, "%s", s); toast_t = 150; }
 static uint16_t frame[1024 * 512]; static int fw = 320, fh = 240, fresh; static int pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
@@ -221,10 +224,10 @@ static void follow(int now)                                   /* reads the game'
         else if (playing_ && type < 0) { int gap = abs(ln - claw); if (gap > 8) gap = 16 - gap; if ((type == -1 || type == -5 || type == -8) && d <= 41 && gap <= 1) near = 1; if (type == -3 && gap == 0 && d < 62) near = 1; }      /* a flipper on the rim beside you, or a shot about to land */
         n = r32(a); }
     playing_ = playing_ && in; danger = near && playing_; away = playing_ ? 0 : away + 1;
-    if (!in) { lives = -1; if (ingame < .05f) { inlev = 0; en = 0; arrived = -1; } }
+    if (!in) { mus_last(0); lives = -1; if (ingame < .05f) { inlev = 0; en = 0; arrived = -1; } }
     else {
         if (lives == lv + 1) { if (O[O_REACT].v) { flash = .55f; shock(1.6f); } rumble(0xffff, 0x8000, 350); mus_death(); en *= .3f; inlev = 0; if (testing) printf("life lost: %d\n", lv); }
-        lives = lv; if (score > last) { if (O[O_REACT].v) kick = .30f; en += .07f; } last = score;
+        mus_last(lv <= 1); lives = lv; if (score > last) { if (O[O_REACT].v) kick = .30f; en += .07f; } last = score;
         if (z == zap - 1 && zap <= 1 && z >= -1) { if (O[O_REACT].v) shock(z ? .6f : 1.3f); rumble(0x6000, 0xffff, z ? 90 : 220); mus_zap(); if (testing) printf("superzapper %d\n", z); }
         if (playing_) { inlev++; if (arrived != level) { arrived = level; inlev = 0; if (r16(A_TYPE) == 4 && rs_step < 0) { best_arrive(); if (testing) printf("level %d: %ld points, %d lives\n", level + 1, score, lives); } } }
     }
@@ -305,10 +308,13 @@ static void targets(int W, int H)                             /* the pictures th
     for (int i = 0; i < 7 + phone * 2; i++) { if (fb[i].t) { gDeleteFramebuffers(1, &fb[i].f); gDeleteTextures(1, &fb[i].t); } fb[i].w = sz[i][0]; fb[i].h = sz[i][1]; gActiveTexture(GL_TEXTURE0); fb[i].t = texture(sz[i][0], sz[i][1], GL_RGBA, GL_UNSIGNED_BYTE, 0, 1); gGenFramebuffers(1, &fb[i].f); gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f);
         gFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb[i].t, 0); if (gCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) printf("framebuffer %d incomplete\n", i); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); }
 }
-static GLint U(GLuint p, const char *n) { return gGetUniformLocation(p, n); }
+static GLint U(GLuint p, const char *n)                      /* asking the driver where a setting lives is slow, so ask once */
+{
+    static struct { GLuint p; const char *n; GLint at; } c[256]; unsigned h = ((unsigned)((uintptr_t)n >> 0) * 31 + p * 7) & 255; for (int k = 0; k < 256; k++, h = (h + 1) & 255) { if (c[h].n == n && c[h].p == p) return c[h].at; if (!c[h].n) { c[h].n = n; c[h].p = p; return c[h].at = gGetUniformLocation(p, n); } } return gGetUniformLocation(p, n);
+}
 static void bind(int unit, GLuint t) { gActiveTexture(GL_TEXTURE0 + unit); gBindTexture(GL_TEXTURE_2D, t); }
 static void quad(void) { static const float q[] = { 0, 0, 1, 0, 0, 1, 1, 1 }; gVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, q); gDrawArrays(GL_TRIANGLE_STRIP, 0, 4); }
-static void into(int i) { gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f); gViewport(0, 0, fb[i].w, fb[i].h); }
+static void into(int i) { gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f); gViewport(0, 0, fb[i].w, fb[i].h); if (!phone) gClear(GL_COLOR_BUFFER_BIT); }      /* clearing is free on a handheld's chip, and saves it fetching what was there before */
 
 static float vb[2048 * 6][4]; static int vn; static float vw = 640, vh = 480;      /* text and boxes are placed on a sheet this big */
 static void rect(float x, float y, float w, float h, float u, float v, float tu, float tv) { if (vn + 6 > 2048 * 6) return; float p[4][4] = { { x, y, u, v }, { x + w, y, u + tu, v }, { x, y + h, u, v + tv }, { x + w, y + h, u + tu, v + tv } }; static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++, vn++) for (int k = 0; k < 4; k++) vb[vn][k] = k < 2 ? p[o[i]][k] / (k ? vh : vw) : p[o[i]][k]; }
@@ -370,7 +376,7 @@ static void wheel_draw(int W, int H)
 static void hue_matrix(float a, float *m) { float c = cosf(a), s = sinf(a), k = (1 - c) / 3, q = s * .57735f; float t[9] = { c + k, k + q, k - q, k - q, c + k, k + q, k + q, k - q, c + k }; memcpy(m, t, sizeof t); }
 static void draw(int stepped)
 {
-    static int cur; static float t, hue; int tr = O[O_TRAILS].v, gl = O[O_GLOW].v, bk = O[O_BACK].v, so = tr && gl ? O[O_SOFT].v : 0; const float soft = so * .1f * ingame; gDisable(GL_BLEND);
+    static int cur; static float t, hue; int tr = no_trails ? 0 : O[O_TRAILS].v, gl = O[O_GLOW].v, bk = O[O_BACK].v, so = tr && gl ? O[O_SOFT].v : 0; const float soft = so * .1f * ingame; gDisable(GL_BLEND);
     int W, H; SDL_GL_GetDrawableSize(win, &W, &H); static int lw, lh; float cx = .5f, cy = .55f, wx = wave_x, wy = wave_y; const float ax = (float)W / (H ? H : 1), ls = W < H ? W : H;
     if (phone) { SW = W; SH = H; if (W != lw || H != lh || !fb[0].t) { lw = W; lh = H; const float k = 288 / ls; targets((int)(W * k) & ~3, (int)(H * k) & ~3); view_snap = 1; } view_size(); view(stepped); cx = gx(.5f); cy = gy(.5f); wx = cx; wy = cy; if (stepped) wheel_draw(W, H); bind(6, fb[F_WHEEL + wheel_now].t); }
     if (fresh) { bind(0, tex_game); if (!tex_game || tw != fw || th != fh) { tex_game = tex_game ? tex_game : texture(fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame, 1); gTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, fw, fh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); tw = fw; th = fh; }
@@ -383,9 +389,9 @@ static void draw(int stepped)
     if (gl) {
         into(F_G0); gUseProgram(pr_bright); bind(0, tex_game); phone_set(pr_bright); gUniform2f(U(pr_bright, "px"), 1.f / fb[0].w, 1.f / fb[0].h); quad();
         gUseProgram(pr_blur); GLint px_ = U(pr_blur, "px"); into(F_G1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / fb[F_G0].w, 0); quad(); into(F_G0); bind(0, fb[F_G1].t); gUniform2f(px_, 0, 1.f / fb[F_G0].h); quad();
-        into(F_W1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / fb[F_W0].w, 0); quad(); into(F_W0); bind(0, fb[F_W1].t); gUniform2f(px_, 0, 1.f / fb[F_W0].h); quad();
+        static int even; even ^= 1; if (phone || even) { into(F_W1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / fb[F_W0].w, 0); quad(); into(F_W0); bind(0, fb[F_W1].t); gUniform2f(px_, 0, 1.f / fb[F_W0].h); quad(); }                 /* the widest glow and the backdrop move slowly: every other picture will do */
     }
-    if (bk && ingame > .02f) { into(F_BACK); gUseProgram(pr_back); phone_asp(pr_back, W / ls * 1.1f, H / ls * 1.1f); gUniform1f(U(pr_back, "t"), fmodf(t, 628.318f)); gUniform1f(U(pr_back, "beat"), beat); gUniform1f(U(pr_back, "h"), fmodf(hue + level * .13f, 1)); gUniform1f(U(pr_back, "kind"), level % 5); quad(); }
+    static int odd; odd ^= 1; if (bk && ingame > .02f && (phone || odd)) { into(F_BACK); gUseProgram(pr_back); phone_asp(pr_back, W / ls * 1.1f, H / ls * 1.1f); gUniform1f(U(pr_back, "t"), fmodf(t, 628.318f)); gUniform1f(U(pr_back, "beat"), beat); gUniform1f(U(pr_back, "h"), fmodf(hue + level * .13f, 1)); gUniform1f(U(pr_back, "kind"), level % 5); quad(); }
     int h = H, w = H * 4 / 3; if (w > W) { w = W; h = W * 3 / 4; } if (phone) { w = W; h = H; }
     gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, W, H); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gViewport((W - w) / 2, (H - h) / 2, w, h);
     int wv = wave_r < 1.6f && wave_a > .02f; GLuint p = pr_mix[wv | (O[O_SCAN].v ? 2 : 0) | (so ? 4 : 0)]; gUseProgram(p); gUniform2f(U(p, "flip"), 1, 0); phone_set(p); phone_asp(p, ax, 1);
@@ -505,13 +511,23 @@ static void script(int f)
 /* Straight to the main menu: run the game as fast as it will go, pressing START, with our own screen in front and the sound off */
 static int skip_films(int f)
 {
-    const Uint64 until = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / 70; int n = 0; static int extra; static Uint32 since; if (skipping == 2400) since = SDL_GetTicks(); if (SDL_GetTicks() - since > 15000) skipping = 0;      /* a slow machine, or another disc: let it start as it likes */
+    const Uint64 until = SDL_GetPerformanceCounter() + SDL_GetPerformanceFrequency() / (phone ? 70 : 14); int n = 0; static int extra; static Uint32 since; if (skipping == 2400) since = SDL_GetTicks(); if (SDL_GetTicks() - since > 15000) skipping = 0;      /* a slow machine, or another disc: let it start as it likes */
     while (skipping > 0 && SDL_GetPerformanceCounter() < until) { auto_on = 1; auto_pad = !started && (f + n) % 8 < 4 ? 8 : 0; if (phone) prims_start(); K.run(); if (phone) prims_end(); watch(); SDL_AtomicSet(&wr, SDL_AtomicGet(&rd)); n++; skipping--; if (!started) extra = 0; else if (++extra > 24) { skipping = 0; extra = 0; } }
     if (skipping <= 0) { auto_on = 0; view_snap = 1; if (!phone) say("SELECT for the menu"); }
     SDL_GL_GetDrawableSize(win, &SW, &SH); if (phone) { view_size(); vw = uw; vh = SH / un; } else { vw = 640; vh = 480; } const float x = vw / 2, y = phone ? uh * .42f : 200, z = phone ? 2.4f : 2;
     gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, SW, SH); gClearColor(0, 0, .03f, 1); gClear(GL_COLOR_BUFFER_BIT); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     centre(x, y, z, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); const float w = 200, k = clampf(1 - (skipping - 1640) / 760.f, 0, 1); box(x - w / 2, y + 70, w, 4, 1, 1, 1, .15f); box(x - w / 2, y + 70, started ? w : w * k, 4, .3f, .8f, 1, .9f); gDisable(GL_BLEND); return n;
 }
+/* The game on a processor core of its own. On an R36S, showing a picture means waiting some 11 ms for the graphics chip and for the screen's
+   picture to be turned round. So the next step of the game runs during that wait, and only then: the rest of the program never works on the
+   same things at the same time. It shows each picture one refresh later, and has twice the time to make it. */
+static struct { SDL_Thread *t; SDL_sem *go, *done; int n, f, tests, busy, end; double ms; } W;
+static void steps_run(int n, int f, int tests)
+{
+    for (int i = 0; i < n; i++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) { thumb(); prims_start(); } K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); }
+}
+static int worker(void *u) { (void)u; while (SDL_SemWait(W.go) == 0 && !W.end) { const Uint64 a = SDL_GetPerformanceCounter(); steps_run(W.n, W.f, W.tests); W.ms = (SDL_GetPerformanceCounter() - a) * 1e3 / SDL_GetPerformanceFrequency(); SDL_SemPost(W.done); } return 0; }
+static void worker_wait(void) { if (W.busy) { SDL_SemWait(W.done); W.busy = 0; } }
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -533,9 +549,10 @@ int main(int argc, char **argv)
     loaded = 1;
     best_load(); card_load(); if (!mus_start("music")) printf("music: files missing in the music folder; the game's own is used\n");
     SDL_AudioSpec want = { .freq = rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512, .callback = sdl_audio }, got; adev = SDL_OpenAudioDevice(0, 0, &want, &got, 0); if (!adev) printf("sound: %s\n", SDL_GetError());
-    int tests = getenv("X3_TEST") ? atoi(getenv("X3_TEST")) : 0, every = getenv("X3_EVERY") ? atoi(getenv("X3_EVERY")) : 300, f = 0, nf = 0, ns = 0; double worst = 0, wsum = 0; const double hz = SDL_GetPerformanceFrequency(); Uint64 t0 = SDL_GetPerformanceCounter(), t_log = t0; double nextf = t0;
+    int tests = getenv("X3_TEST") ? atoi(getenv("X3_TEST")) : 0, every = getenv("X3_EVERY") ? atoi(getenv("X3_EVERY")) : 300, f = 0, nf = 0, ns = 0; double worst = 0, wsum = 0, esum = 0, dsum = 0, psum = 0; const double hz = SDL_GetPerformanceFrequency(); Uint64 t0 = SDL_GetPerformanceCounter(), t_log = t0; double nextf = t0;
     if (!tests && O[O_RESUME].v) { K.run(); K.run(); if (state_load("save/resume.state")) started = 1, say(phone ? "Welcome back" : "Welcome back - SELECT for the menu"); else skipping = 2400; if (phone && !skipping && O[O_RESUME].v && access("save/resume.state", F_OK) == 0) menu = 1; }
     if (getenv("X3_LOAD")) { K.run(); K.run(); state_load(getenv("X3_LOAD")); }
+    const int apart = !phone && (!tests || getenv("X3_APART")) && !getenv("X3_ONECORE") && (W.go = SDL_CreateSemaphore(0)) && (W.done = SDL_CreateSemaphore(0)) && (W.t = SDL_CreateThread(worker, "game", 0)); printf("the game runs %s\n", apart ? "on a core of its own" : "with the drawing");
     while (!quit) {
         if (getenv("X3_SCRIPT")) script(f); events(); if (phone) tilt(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
         if (getenv("X3_SKIP") && !f) skipping = 2400;
@@ -546,23 +563,25 @@ int main(int argc, char **argv)
             /* bullet time: let the game step less often than the screen; the sound is slowed to match */
             static float acc; slow += ((bt_left > 0 ? .42f : 1) - slow) * .22f; if (slow > .985f) slow = 1; rate_now = slow; acc += slow; if (n == 1 && slow < 1) n = acc >= 1; if (acc >= 1) acc -= 1; if (acc > 1) acc = 0;
             mus_stick(O[O_BEND].v ? bend(0) : 0, O[O_BEND].v ? bend(1) : 0);
-            for (; steps < n; steps++, f++) { if (tests && !getenv("X3_SCRIPT")) test_play(f); before_step(); if (phone) { thumb(); prims_start(); } K.run(); if (phone) { prims_end(); static int wn; wn = P1.words > 2 ? wn + 1 : 0; whole = wn > 3; } watch(); }
-            if (adev && f == 6) SDL_PauseAudioDevice(adev, 0);
+            if (!apart) { const Uint64 e = SDL_GetPerformanceCounter(); steps_run(n, f, tests); W.ms = (SDL_GetPerformanceCounter() - e) * 1000 / hz; } const int o = f; f += steps = n;
+            if (adev && o < 6 && f >= 6) SDL_PauseAudioDevice(adev, 0);
             if (f % 600 == 599) card_save();
         }
-        ns += steps; draw(steps > 0); double ms = (SDL_GetPerformanceCounter() - a) * 1000 / hz; wsum += ms; if (ms > worst) worst = ms;
+        static int shown; const Uint64 d0 = SDL_GetPerformanceCounter(); ns += steps; draw((apart ? shown : steps) > 0); shown = steps; const double dm = (SDL_GetPerformanceCounter() - d0) * 1000 / hz; dsum += dm;
         if (tests && getenv("X3_BEST") && f == tests / 2 && rs_step < 0) { best_at = best_top; restart_best(best_at); }
         if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; menu_at = 2; draw(0); shot("shots/menu.ppm"); menu = 0; }
         if (tests && f % every == 0) { char s[64]; snprintf(s, sizeof s, "shots/%05d.ppm", f); shot(s); }
         if (tests && f >= tests) break;
-        SDL_GL_SwapWindow(win);
+        const Uint64 p0 = SDL_GetPerformanceCounter(); if (apart && steps) { W.n = steps; W.f = f - steps; W.tests = tests; W.busy = 1; SDL_SemPost(W.go); }
+        SDL_GL_SwapWindow(win); psum += (SDL_GetPerformanceCounter() - p0) * 1000. / hz; worker_wait(); if (steps) esum += W.ms; { const double ms = dm + (steps ? W.ms : 0); wsum += ms; if (ms > worst) worst = ms; }
         if (!tests) { Uint64 now = SDL_GetPerformanceCounter(); nextf += hz / (adev ? 61 : 60); if (nextf < now - hz / 10) nextf = now; else if (now < nextf - hz / 500) SDL_Delay((Uint32)((nextf - now) * 1000 / hz)); }     /* only matters if the screen does not make us wait */
         nf++; Uint64 now = SDL_GetPerformanceCounter(); double el = (now - t0) / hz; if (el >= 1) { shown_fps = nf / el; work_ms = wsum / nf;
             /* keep 60: if we have had to skip drawing for four seconds running, drop the costliest option */
             static int late; late = !menu && !tests && f > 900 && nf < ns - 3 ? late + 1 : 0;
-            if (late >= 4) { late = 0; if (O[O_SHARP].v) { O[O_SHARP].v = 0; opts_dirty = 1; say("Double resolution off, to keep 60 FPS"); } else if (O[O_TRAILS].v) { O[O_TRAILS].v = 0; O[O_LOOK].v = CUSTOM; say("Trails off, to keep 60 FPS"); } }
-            if ((now - t_log) / hz > 10) { printf("%.1f fps, game steps %.1f/s, work %.1f ms, worst %.1f ms, sound gaps %d, music %.0f%% gaps %d, look %d, x2 %d\n", shown_fps, ns / el, work_ms, worst, underruns, mus_cost, mus_gaps, O[O_LOOK].v, O[O_SHARP].v); worst = 0; t_log = now; } nf = ns = 0; wsum = 0; t0 = now; }
+            if (late >= 4) { late = 0; if (O[O_SHARP].v) { O[O_SHARP].v = 0; opts_dirty = 1; say("Double resolution off, to keep 60 FPS"); } else if (O[O_TRAILS].v && !no_trails) { no_trails = 1; say("Trails off for now, to keep up"); } }
+            if ((now - t_log) / hz > 10) { printf("%.1f fps, game steps %.1f/s, game %.1f ms + drawing %.1f ms, worst %.1f ms, screen %.1f ms, sound gaps %d, music %.0f%% gaps %d, look %d, x2 %d\n", shown_fps, ns / el, esum / nf, dsum / nf, worst, psum / nf, underruns, mus_cost, mus_gaps, O[O_LOOK].v, O[O_SHARP].v); worst = 0; t_log = now; } nf = ns = 0; wsum = esum = dsum = psum = 0; t0 = now; }
     }
+    worker_wait(); if (W.t) { W.end = 1; SDL_SemPost(W.go); SDL_WaitThread(W.t, 0); }
     if (adev) SDL_CloseAudioDevice(adev); mus_stop(); if (jobt) SDL_WaitThread(jobt, 0); if (!tests) { cfg_save(); if (started) state_save("save/resume.state"); } card_save(); if (rechoose) { remove("save/resume.state"); FILE *o = fopen("save/rechoose", "w"); if (o) fclose(o); } K.unload(); K.deinit(); SDL_Quit(); printf("bye\n"); return 0;
 }
 

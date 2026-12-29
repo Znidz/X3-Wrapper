@@ -276,7 +276,7 @@ static void list_draw(void)
 {
     char s[96]; float top, bot; list_area(&top, &bot); const float all = n_rows * ROW; static int was; static float glide; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0;
     if (was != menu_at) { was = menu_at; if (menu_at * ROW < list_y) list_y = menu_at * ROW; if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
-    box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); textz(14 + in_l, in_t + 14, 1.3f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%.18s%s", mus_name, mus_mark ? " *" : ""); textz(uw - 74 - strlen(s) * 8, in_t + 20, .8f, s); text_out(1, .8f, .3f, 1); }
+    box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); textz(14 + in_l, in_t + 10, 1.3f, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); textz(14 + in_l, in_t + 39, .75f, s); text_out(1, .8f, .3f, 1); }
     gEnable(GL_SCISSOR_TEST); gScissor(0, (int)(SH - bot * un), SW, (int)((bot - top) * un));
     for (int k = 0; k < n_rows; k++) { const float y = top + k * ROW - list_y; if (y < top - ROW || y > bot) continue; const int i = menu_row(k), act = i >= O_N; const float hx = uw * .5f, qx = uw * .75f;
         if (k == menu_at) box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .12f, .24f, .75f, .8f); else box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .3f, .4f, .8f, .13f);

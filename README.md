@@ -32,7 +32,7 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 | Y or L2 | Superzapper |
 | A | Jump, once you have the power-up |
 | L1 | Change view |
-| Right stick | Music: left and right for the filter, up for echo |
+| Right stick | Music: left and right for the filter, up for echo. Off until you turn on **Right stick bends music** in the menu |
 | START | Pause |
 | SELECT | Menu |
 | SELECT + up / down | This tune is good / bad |

@@ -1,6 +1,6 @@
 /* GROOVE-36 - engine.c : sequencer, sampler, synths, noise, filters, LFOs, effects. GPL-3.0-or-later. */
 #include "engine.h"
-extern int mz_pads;
+extern int mz_pads; float mz_soft = 1, mz_band = 1;
 #include "dsp.h"
 #include "x0x/rx_acid.h"         /* the 303 voice: ReplicantX0X by DanimanX, MIT licence */
 #include <math.h>
@@ -651,7 +651,8 @@ void eng_render(float *out, int frames)
             lfo_run(t, n);
             if (v->on) {
                 voice_render(t, L, R, n);
-                const float want = powf(TP[t][P_LEVEL] / 96.f, 2) * .62f * (audible(t) ? 1 : 0) * (t >= NDRUM ? dg : 1);
+                if (t == T_SYN2 && mz_soft < 1) { static float z[4]; for (int i = 0; i < n; i++) { z[0] += (L[i] - z[0]) * mz_soft; z[1] += (z[0] - z[1]) * mz_soft; z[2] += (R[i] - z[2]) * mz_soft; z[3] += (z[2] - z[3]) * mz_soft; L[i] = z[1]; R[i] = z[3]; } }      /* X3 Wrapper: take the edge off the lead */
+                const float want = powf(TP[t][P_LEVEL] / 96.f, 2) * .62f * (audible(t) ? 1 : 0) * (t >= NDRUM ? dg : 1) * (t == T_SYN2 ? 1 : mz_band);
                 const float d = TP[t][P_DELAY] / 127.f + thr * .8f, r = TP[t][P_REVERB] / 127.f, dl_ = (want - v->lev) / n;
                 for (int i = 0; i < n; i++) { v->lev += dl_;
                     const float a = L[i] * v->lev, b = R[i] * v->lev, m = (a + b) * .5f;

@@ -16,7 +16,7 @@
 #include <string.h>
 #include "groove/song.h"
 #include "music.h"
-extern int mz_pads; extern float mz_level, mz_cut; void mz_chord(const int *);
+extern int mz_pads; extern float mz_level, mz_cut, mz_soft, mz_band; void mz_chord(const int *);
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static int R(int a, int b) { return a + rand() % (b - a + 1); }
 static void nolock(int on) { (void)on; }                      /* only our thread touches the engine */
@@ -162,6 +162,7 @@ static void build(int st, int seed)
         PJ.p[0][P_LEVEL] = 100; PJ.p[2][P_LEVEL] = 84; PJ.p[2][P_REVERB] = 30; PJ.p[4][P_LEVEL] = 70; PJ.p[5][P_LEVEL] = 80; bk = 2; }
     else { g[G_BPM] = 88 + T[T_TEMPO] * 2; g[G_AMOOD] = 0; g[G_DTIME] = 9; g[G_RSIZE] = 112; g[G_SHIMMER] = 35; use_kit(kitCR); preset_apply(T_SYN1, 1); PJ.p[T_SYN1][P_ATTACK] = 50; PJ.p[T_SYN1][P_RELEASE] = 70; PJ.p[T_SYN1][P_LEVEL] = 100; preset_apply(T_SYN2, T[T_LEAD] ? 5 : 9); PJ.p[T_SYN2][P_LEVEL] = 100;
         mz_level = .75f; chords(T[T_CHORDS], 62); hb = 2; bk = 3; }
+    { int16_t *l = PJ.p[T_SYN2]; l[P_LEVEL] = l[P_LEVEL] * 78 / 100; l[P_RESO] = l[P_RESO] * 6 / 10; l[P_FENV] = l[P_FENV] * 3 / 4; l[P_DRIVE] /= 2; if (l[P_ATTACK] < 10) l[P_ATTACK] = 10; mz_soft = 1 - expf(-6.2832f * 2300 / SR); }      /* the lead sits back: quieter, rounder, softer at the start, and less above 2 kHz */
     h = hook(rh[r1], T[T_MOVE], 600); h2 = hook(rh[r2], T[T_MOVE], 600);
     static const char *const nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, *const sn[3] = { "Jungle", "Rave", "Ambient" }; snprintf(mus_name, sizeof mus_name, "%s in %s minor, %d BPM", sn[si], nn[key], g[G_BPM]);
     PJ.p[7][P_LEVEL] = 62; PJ.p[7][P_REVERB] = 60;
@@ -188,24 +189,25 @@ static void next(int sec)                                     /* choose the two 
 }
 static int player(void *u)
 {
-    (void)u; SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); int curst = -1, curlv = -1, lastpos = -1, lastpat = -1, zhold = 0, dead = 0; float fade = 0, b[128]; const double hz = SDL_GetPerformanceFrequency(); double cost = 0; int costn = 0;
+    (void)u; SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); int curst = -1, curlv = -1, lastpos = -1, lastpat = -1, zhold = 0, dead = 0, quick = 0; float fade = 0, b[128]; const double hz = SDL_GetPerformanceFrequency(); double cost = 0; int costn = 0;
     while (!SDL_AtomicGet(&aQuit)) {
         const int mode = SDL_AtomicGet(&aMode); if (mode == MM_ORIGINAL) { if (EV.playing) eng_stop(); curst = -1; SDL_Delay(20); continue; }
         if (fill() > RING / 3) { SDL_Delay(4); continue; }
         const Uint64 t0 = SDL_GetPerformanceCounter(); const int scene = SDL_AtomicGet(&aScene), level = SDL_AtomicGet(&aLevel); const float heat = SDL_AtomicGet(&aHeat) / 1000.f;
         int st = scene == SC_MENU || mode == MM_AMBIENT ? MM_AMBIENT : mode == MM_MIX ? (level % 2 ? MM_RAVE : MM_JUNGLE) : mode, lv = scene == SC_MENU ? 100 : level; if (scene == SC_WARP && curst >= 0) st = curst, lv = curlv;      /* between levels the old tune floats on */
-        const int rt = SDL_AtomicSet(&aRate, 0); if (rt && curst >= 0 && judge(rt == 1)) { curlv = -2; if (scene == SC_WARP) lv = now_l; fade *= .3f; }           /* a bad one goes at once */
-        if (st != curst || lv != curlv) { if (curst < 0) fade = 0; else if (fade > 0) goto play; build(st, lv); curst = st; curlv = lv; lastpos = lastpat = -1; dead = 0; fade = 0; }
+        const int rt = SDL_AtomicSet(&aRate, 0); if (rt && curst >= 0 && judge(rt == 1)) { curlv = -2; if (scene == SC_WARP) lv = now_l; fade *= .3f, quick = 1; }           /* a bad one goes at once */
+        if (st != curst || lv != curlv) { if (curst < 0) fade = 0; else if (fade > 0) goto play; build(st, lv); curst = st; curlv = lv; lastpos = lastpat = -1; dead = 0; fade = 0; quick = 0; mz_band = 1; }
         play:;
-        const int bare = scene == SC_WARP || dead > 0; for (int t = 0; t < NTRK; t++) PJ.mute[t] = bare && style != MM_AMBIENT && t != T_SYN2;                       /* only chords and hook are left */
+        const int bare = scene == SC_WARP || dead > 0; /* only chords and hook are left: at once if you die, easing out over a second or so on the way to another level */
+        const float bandto = scene == SC_WARP && style != MM_AMBIENT ? 0 : 1; mz_band += (bandto - mz_band) * (bandto ? .02f : .0032f); for (int t = 0; t < NTRK; t++) PJ.mute[t] = (dead > 0 || (bandto == 0 && mz_band < .02f)) && style != MM_AMBIENT && t != T_SYN2;
         if (SDL_AtomicSet(&aZap, 0)) zhold = SR * 2 / 5; if (SDL_AtomicSet(&aDeath, 0)) dead = SR * 3; if (zhold > 0) zhold -= 64; if (dead > 0) dead -= 64;
         PJ.g[G_GLTO] = dead > SR * 3 / 2 ? 2 : 0; EV.glive = dead > SR * 3 / 2 ? 1 << L_TAPE : zhold > 0 ? 1 << L_RETRIG : 0; EV.sx = SDL_AtomicGet(&aSx) / 1000.f; EV.sy = SDL_AtomicGet(&aSy) / 1000.f;
         eng_render(b, 64);
         if (EV.pat != lastpat || (EV.pos == 0 && lastpos > 0)) { lastpat = EV.pat; const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4; mz_cut = cut_[s] * (bare ? .8f : 1); mz_chord(voic[EV.pat >= FILLPAT ? 3 : EV.pat % 4]); }
         if (EV.pos != lastpos) { lastpos = EV.pos; if (EV.pos % 4 == 0) mus_beat = 1;
             if (EV.pos == 29) next(style == MM_AMBIENT ? (scene == SC_MENU ? S_AIR + (rand() % 3) * 2 : heat > .5f ? S_FULL : S_TUNE) : heat < .16f ? S_GROOVE : heat < .5f ? S_TUNE : S_FULL); }
-        const int changing = st != curst || lv != curlv; const float to = changing ? 0 : 1; int w = SDL_AtomicGet(&wr);       /* fade out before a new tune, in after */
-        for (int i = 0; i < 64; i++) { fade += (to - fade) * (changing ? .0004f : .0008f); if (changing && fade < .02f) fade = 0; ring[w & (RING - 1)][0] = b[i * 2] * fade; ring[w & (RING - 1)][1] = b[i * 2 + 1] * fade; w++; } SDL_AtomicSet(&wr, w);
+        const int changing = st != curst || lv != curlv; const float to = changing ? 0 : scene == SC_WARP ? .5f : 1, how = changing ? (quick ? .0004f : .00014f) : to < fade ? .00003f : .00005f; int w = SDL_AtomicGet(&wr);       /* a level ends: down to half. The next one starts: away in under a second, then the new tune comes up over one and a half */
+        for (int i = 0; i < 64; i++) { fade += (to - fade) * how; if (changing && fade < .02f) fade = 0; ring[w & (RING - 1)][0] = b[i * 2] * fade; ring[w & (RING - 1)][1] = b[i * 2 + 1] * fade; w++; } SDL_AtomicSet(&wr, w);
         cost += (SDL_GetPerformanceCounter() - t0) / hz; if (++costn >= 700) { mus_cost = cost / (costn * 64.0 / SR) * 100; cost = 0; costn = 0; }
     }
     return 0;

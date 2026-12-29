@@ -1,4 +1,4 @@
-"""Copies of GROOVE-36's sound files, with three small additions for the wrapper. Run after refreshing src/groove from the GROOVE-36 repository."""
+"""Copies of GROOVE-36's sound files, with five small additions for the wrapper. Run after refreshing src/groove from the GROOVE-36 repository."""
 p='src/groove/evolve.c'; s=open(p).read()
 def sub(s,a,b): assert a in s,a; return s.replace(a,b,1)
 s=sub(s,"static Pad pad[8]; static int side;","""static Pad pad[8]; static int side;
@@ -9,4 +9,4 @@ s=sub(s,"(q->to ? mood[m].att * .5f : mood[m].rel * .4f)","(mz_pads ? (q->to ? .
 s=sub(s,"svf_coef(mood[m].cut * open","svf_coef(mood[m].cut * mz_cut * open"); s=sub(s,"lv = mood[m].lev * .105f","lv = mood[m].lev * .105f * mz_level"); open(p,'w').write(s)
 p='src/groove/engine.c'; s=open(p).read()
 s=sub(s,"        if (PJ.g[G_AMB]) { const int gb = gon && gto; amb_render","        if (PJ.g[G_AMB] || mz_pads) { const int gb = gon && gto; amb_render")
-s=sub(s,'#include "engine.h"','#include "engine.h"\nextern int mz_pads;'); open(p,'w').write(s)
+s=sub(s,'#include "engine.h"','#include "engine.h"\nextern int mz_pads; float mz_soft = 1, mz_band = 1;'); s=sub(s,' * (audible(t) ? 1 : 0) * (t >= NDRUM ? dg : 1);',' * (audible(t) ? 1 : 0) * (t >= NDRUM ? dg : 1) * (t == T_SYN2 ? 1 : mz_band);'); s=sub(s,'                voice_render(t, L, R, n);\n','                voice_render(t, L, R, n);\n                if (t == T_SYN2 && mz_soft < 1) { static float z[4]; for (int i = 0; i < n; i++) { z[0] += (L[i] - z[0]) * mz_soft; z[1] += (z[0] - z[1]) * mz_soft; z[2] += (R[i] - z[2]) * mz_soft; z[3] += (z[2] - z[3]) * mz_soft; L[i] = z[1]; R[i] = z[3]; } }      /* X3 Wrapper: take the edge off the lead */\n'); open(p,'w').write(s)

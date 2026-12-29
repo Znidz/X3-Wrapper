@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.1"
+#define VERSION "0.2.2"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -247,21 +247,21 @@ static void watch(void)                                       /* is the score on
  X(void,Uniform1i,(GLint,GLint)) X(void,Uniform1f,(GLint,float)) X(void,Uniform2f,(GLint,float,float)) X(void,Uniform4f,(GLint,float,float,float,float)) X(void,UniformMatrix3fv,(GLint,GLsizei,GLboolean,const float*)) \
  X(void,GenTextures,(GLsizei,GLuint*)) X(void,BindTexture,(GLenum,GLuint)) X(void,ActiveTexture,(GLenum)) X(void,TexParameteri,(GLenum,GLenum,GLint)) X(void,TexImage2D,(GLenum,GLint,GLint,GLsizei,GLsizei,GLint,GLenum,GLenum,const void*)) X(void,TexSubImage2D,(GLenum,GLint,GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,const void*)) X(void,PixelStorei,(GLenum,GLint)) \
  X(void,DeleteFramebuffers,(GLsizei,const GLuint*)) X(void,DeleteTextures,(GLsizei,const GLuint*)) X(void,GenFramebuffers,(GLsizei,GLuint*)) X(void,BindFramebuffer,(GLenum,GLuint)) X(void,FramebufferTexture2D,(GLenum,GLenum,GLenum,GLuint,GLint)) X(GLenum,CheckFramebufferStatus,(GLenum)) X(void,Viewport,(GLint,GLint,GLsizei,GLsizei)) X(void,ClearColor,(float,float,float,float)) X(void,Clear,(GLbitfield)) \
- X(void,VertexAttribPointer,(GLuint,GLint,GLenum,GLboolean,GLsizei,const void*)) X(void,EnableVertexAttribArray,(GLuint)) X(void,DrawArrays,(GLenum,GLint,GLsizei)) X(void,Enable,(GLenum)) X(void,Disable,(GLenum)) X(void,Scissor,(GLint,GLint,GLsizei,GLsizei)) X(void,BlendFunc,(GLenum,GLenum)) X(void,ReadPixels,(GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,void*)) X(const GLubyte*,GetString,(GLenum))
+ X(void,VertexAttribPointer,(GLuint,GLint,GLenum,GLboolean,GLsizei,const void*)) X(void,EnableVertexAttribArray,(GLuint)) X(void,DisableVertexAttribArray,(GLuint)) X(void,DrawArrays,(GLenum,GLint,GLsizei)) X(void,Enable,(GLenum)) X(void,Disable,(GLenum)) X(void,Scissor,(GLint,GLint,GLsizei,GLsizei)) X(void,BlendFunc,(GLenum,GLenum)) X(void,ReadPixels,(GLint,GLint,GLsizei,GLsizei,GLenum,GLenum,void*)) X(const GLubyte*,GetString,(GLenum))
 #define X(r,n,a) static r (GL_APIENTRY *g##n) a;
 GLF(X)
 #undef X
 static SDL_Window *win; static SDL_GLContext ctx;
-static GLuint tex_game, tex_font, fb_scr; static int tw, th; static struct { GLuint t, f; int w, h; } fb[7]; enum { F_T0, F_T1, F_G0, F_G1, F_W0, F_W1, F_BACK };
-static GLuint pr_trail[2], pr_bright, pr_blur, pr_back, pr_mix[8], pr_txt;
+static GLuint tex_game, tex_font, fb_scr; static int tw, th; static struct { GLuint t, f; int w, h; } fb[8]; enum { F_T0, F_T1, F_G0, F_G1, F_W0, F_W1, F_BACK, F_WHEEL };
+static GLuint pr_trail[2], pr_bright, pr_blur, pr_back, pr_mix[8], pr_txt, pr_wheel;
 
 static GLuint shader(GLenum k, const char *def, const char *src) { const char *s[2] = { def, src }; GLuint h = gCreateShader(k); gShaderSource(h, 2, s, 0); gCompileShader(h); GLint ok; gGetShaderiv(h, GL_COMPILE_STATUS, &ok); if (!ok) { char l[900]; gGetShaderInfoLog(h, 900, 0, l); printf("shader: %s\n", l); } return h; }
 static GLuint prog(const char *vs, const char *def0, const char *fs)
 {
     char def[120]; snprintf(def, sizeof def, "%s%s", phone ? "#define PHONE\n" : "", def0);
-    GLuint p = gCreateProgram(); gAttachShader(p, shader(GL_VERTEX_SHADER, "", vs)); gAttachShader(p, shader(GL_FRAGMENT_SHADER, def, fs)); gBindAttribLocation(p, 0, "p"); gLinkProgram(p);
+    GLuint p = gCreateProgram(); gAttachShader(p, shader(GL_VERTEX_SHADER, "", vs)); gAttachShader(p, shader(GL_FRAGMENT_SHADER, def, fs)); gBindAttribLocation(p, 0, "p"); gBindAttribLocation(p, 1, "c"); gLinkProgram(p);
     GLint ok; gGetProgramiv(p, GL_LINK_STATUS, &ok); if (!ok) printf("shader link failed\n");
-    gUseProgram(p); static const char *n[] = { "cur", "trail", "glow", "wide", "back", "prev" }; for (int i = 0; i < 6; i++) gUniform1i(gGetUniformLocation(p, n[i]), i); return p;
+    gUseProgram(p); static const char *n[] = { "cur", "trail", "glow", "wide", "back", "prev", "wheel" }; for (int i = 0; i < 7; i++) gUniform1i(gGetUniformLocation(p, n[i]), i); return p;
 }
 static GLuint texture(int w, int h, GLenum f, GLenum ty, const void *d, int smooth)
 {
@@ -290,14 +290,14 @@ static int gl_things(void)                                   /* also when Androi
     tex_game = 0; GLint sf = 0; void (GL_APIENTRY *geti)(GLenum, GLint *) = (void *)SDL_GL_GetProcAddress("glGetIntegerv"); if (geti) geti(GL_FRAMEBUFFER_BINDING, &sf); fb_scr = sf;
     gPixelStorei(GL_UNPACK_ALIGNMENT, 1); tex_font = texture(FW, FH, GL_LUMINANCE, GL_UNSIGNED_BYTE, font_px, 0);
     memset(fb, 0, sizeof fb); if (!phone) targets(320, 240);
-    pr_trail[0] = prog(VS, "", FS_TRAIL); pr_trail[1] = prog(VS, "#define SOFT\n", FS_TRAIL); pr_bright = prog(VS, "", FS_BRIGHT); pr_blur = prog(VS, "", FS_BLUR); pr_back = prog(VS, "", FS_BACK); pr_txt = prog(VS_TXT, "", FS_TXT);
+    pr_trail[0] = prog(VS, "", FS_TRAIL); pr_trail[1] = prog(VS, "#define SOFT\n", FS_TRAIL); pr_bright = prog(VS, "", FS_BRIGHT); pr_blur = prog(VS, "", FS_BLUR); pr_back = prog(VS, "", FS_BACK); pr_txt = prog(VS_TXT, "", FS_TXT); if (phone) pr_wheel = prog(VS_WHEEL, "", FS_WHEEL);
     for (int i = 0; i < 8; i++) { char d[80]; snprintf(d, sizeof d, "%s%s%s", i & 1 ? "#define WAVE\n" : "", i & 2 ? "#define SCAN\n" : "", i & 4 ? "#define SOFT\n" : ""); pr_mix[i] = prog(VS, d, FS_MIX); }
     gEnableVertexAttribArray(0); return 1;
 }
 static void targets(int W, int H)                             /* the pictures the effects are made in: W x H for the trails, half and a quarter of that for the glow */
 {
-    const int sz[7][2] = { { W, H }, { W, H }, { W / 2, H / 2 }, { W / 2, H / 2 }, { W / 4, H / 4 }, { W / 4, H / 4 }, { W / 4, H / 4 } };
-    for (int i = 0; i < 7; i++) { if (fb[i].t) { gDeleteFramebuffers(1, &fb[i].f); gDeleteTextures(1, &fb[i].t); } fb[i].w = sz[i][0]; fb[i].h = sz[i][1]; gActiveTexture(GL_TEXTURE0); fb[i].t = texture(sz[i][0], sz[i][1], GL_RGBA, GL_UNSIGNED_BYTE, 0, 1); gGenFramebuffers(1, &fb[i].f); gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f);
+    const int sz[8][2] = { { W, H }, { W, H }, { W / 2, H / 2 }, { W / 2, H / 2 }, { W / 4, H / 4 }, { W / 4, H / 4 }, { W / 4, H / 4 }, { W * 2, H * 2 } };
+    for (int i = 0; i < 7 + phone; i++) { if (fb[i].t) { gDeleteFramebuffers(1, &fb[i].f); gDeleteTextures(1, &fb[i].t); } fb[i].w = sz[i][0]; fb[i].h = sz[i][1]; gActiveTexture(GL_TEXTURE0); fb[i].t = texture(sz[i][0], sz[i][1], GL_RGBA, GL_UNSIGNED_BYTE, 0, 1); gGenFramebuffers(1, &fb[i].f); gBindFramebuffer(GL_FRAMEBUFFER, fb[i].f);
         gFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb[i].t, 0); if (gCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) printf("framebuffer %d incomplete\n", i); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); }
 }
 static GLint U(GLuint p, const char *n) { return gGetUniformLocation(p, n); }
@@ -370,10 +370,13 @@ static void draw(int stepped)
         into(F_W1); bind(0, fb[F_G0].t); gUniform2f(px_, 1.f / fb[F_W0].w, 0); quad(); into(F_W0); bind(0, fb[F_W1].t); gUniform2f(px_, 0, 1.f / fb[F_W0].h); quad();
     }
     if (bk && ingame > .02f) { into(F_BACK); gUseProgram(pr_back); phone_asp(pr_back, W / ls * 1.1f, H / ls * 1.1f); gUniform1f(U(pr_back, "t"), fmodf(t, 628.318f)); gUniform1f(U(pr_back, "beat"), beat); gUniform1f(U(pr_back, "h"), fmodf(hue + level * .13f, 1)); gUniform1f(U(pr_back, "kind"), level % 5); quad(); }
+    const int wh = phone ? n_wheel(2) : 0;
+    if (wh) { into(F_WHEEL); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE);
+        gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]); gDrawArrays(GL_TRIANGLES, 0, wh); gDisableVertexAttribArray(1); gDisable(GL_BLEND); }
     int h = H, w = H * 4 / 3; if (w > W) { w = W; h = W * 3 / 4; } if (phone) { w = W; h = H; }
     gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, W, H); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); gViewport((W - w) / 2, (H - h) / 2, w, h);
     int wv = wave_r < 1.6f && wave_a > .02f; GLuint p = pr_mix[wv | (O[O_SCAN].v ? 2 : 0) | (so ? 4 : 0)]; gUseProgram(p); gUniform2f(U(p, "flip"), 1, 0); phone_set(p); phone_asp(p, ax, 1);
-    bind(1, fb[cur].t); bind(2, fb[F_G0].t); bind(3, fb[F_W0].t); bind(4, fb[F_BACK].t); bind(0, tex_game);
+    bind(1, fb[cur].t); bind(2, fb[F_G0].t); bind(3, fb[F_W0].t); bind(4, fb[F_BACK].t); if (phone) { bind(6, fb[F_WHEEL].t); gUniform1f(U(p, "wheel_on"), wh > 0); } bind(0, tex_game);
     float gk = gl * .085f * (.35f + .65f * ingame) * (1 + kick + beat * .35f * (bk > 0)); gUniform4f(U(p, "amt"), tr ? ingame * (.45f + tr * .04f) : 0, gl ? gk : 0, gl ? gk * .8f : 0, bk ? bk * .055f * ingame : 0);
     gUniform4f(U(p, "fx"), flash, kick * .25f, O[O_SCAN].v * .12f, fw > 400 ? 1 : 0); gUniform4f(U(p, "wave"), wx, wy, wave_r, wave_a); gUniform2f(U(p, "res"), fw, fh); gUniform1f(U(p, "soft"), soft); gUniform1f(U(p, "slow"), clampf((1 - slow) * 1.8f, 0, 1)); quad();
     draw_text();

@@ -40,11 +40,11 @@ static const char *FS_BACK = HEAD GAME
 
 /* 4. Put it together. WAVE, SOFT and SCAN are only compiled in when used, so they cost nothing the rest of the time. */
 static const char *FS_MIX = HEAD GAME
-"uniform sampler2D trail, glow, wide, back; uniform vec4 amt; uniform vec4 fx; uniform vec4 wave; uniform vec2 res; uniform float soft, slow;"  /* amt: trails glow wide back */
+"uniform sampler2D trail, glow, wide, back; uniform vec4 amt; uniform vec4 fx; uniform vec4 wave; uniform vec2 res; uniform float soft, slow;\n#ifdef PHONE\nuniform sampler2D wheel; uniform float wheel_on;\n#endif\n"  /* amt: trails glow wide back */
 "void main(){ vec2 u=v;\n"
 "#ifdef WAVE\n vec2 d=(v-wave.xy)*asp; float r=length(d); float k=(r-wave.z)*9.0; k=exp(-k*k)*wave.w; u-=d/max(r,0.01)*k*0.045;\n#endif\n"
 " vec2 s=u*res, f=fract(s)-0.5; vec2 sh=(floor(s)+0.5+clamp(f*2.0,-0.5,0.5)*step(0.25,abs(f)))/res;\n"
-" vec3 c=CUR(mix(sh,u,fx.w));\n"
+" vec3 c=CUR(mix(sh,u,fx.w));\n#ifdef PHONE\n vec3 wc=texture2D(wheel,v).rgb*wheel_on; c=mix(wc,c,max(1.0-wheel_on,smoothstep(0.01,0.07,max(c.r,max(c.g,c.b)))));\n#endif\n"
 "#ifdef SOFT\n if(!CORNER) { vec3 bl=(CUR(u+vec2(0.004,0.0))+CUR(u-vec2(0.004,0.0))+CUR(u+vec2(0.0,0.0053))+CUR(u-vec2(0.0,0.0053)))*0.25; c=mix(c,max(bl,texture2D(trail,u).rgb*0.95)+texture2D(glow,u).rgb*0.3,soft); }\n#endif\n"
 " float m=max(c.r,max(c.g,c.b));"
 " vec3 o=c+texture2D(back,u).rgb*amt.w*(1.0-smoothstep(0.03,0.22,m));"
@@ -54,5 +54,8 @@ static const char *FS_MIX = HEAD GAME
 "#ifdef SCAN\n o*=1.0-fx.z*step(0.5,fract(v.y*240.0));\n#endif\n"
 " gl_FragColor=vec4(o,1.0); }";
 
+/* The pattern behind the game's menus, on a phone: coloured panels, added together. fit turns places in the game's picture into places on the screen. */
+static const char *VS_WHEEL = "attribute vec2 p; attribute vec3 c; varying vec3 k; uniform vec4 fit; void main(){ k=c; gl_Position=vec4(p*fit.xy+fit.zw,0.0,1.0); }";
+static const char *FS_WHEEL = "#ifdef GL_ES\nprecision mediump float;\n#endif\nvarying vec3 k; void main(){ gl_FragColor=vec4(k,1.0); }";
 static const char *VS_TXT = "attribute vec4 p; varying vec2 v; void main(){ v=p.zw; gl_Position=vec4(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0); }";
 static const char *FS_TXT = HEAD "uniform sampler2D cur; uniform vec4 col; void main(){ float a=v.x<0.0?1.0:texture2D(cur,v).r; gl_FragColor=vec4(col.rgb,col.a*a); }";

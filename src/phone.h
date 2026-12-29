@@ -44,11 +44,62 @@ static uint32_t dim_[3];
 #define dim(age) dim_[(w0 + 3 - (age)) % 3]                                    /* in some scenes the game starts each picture with a dimmed copy of the last: this dim, 128 = as bright (0 = it does not) */
 static void corner(float x, float y, uint32_t c) { float *q = wheel(0)[n_wheel(0)++]; q[0] = x; q[1] = y; q[2] = (c & 255) / 255.f; q[3] = (c >> 8 & 255) / 255.f; q[4] = (c >> 16 & 255) / 255.f; }
 static void wheel_add(const uint32_t *p) { static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < 6; i++) { const uint32_t w = p[1 + o[i] * 2]; float x = (int16_t)w, y = (int16_t)(w >> 16); if (lift) { x = (x - bx0) * 320 / (bx1 - bx0); y = (y - by0) * 240 / (by1 - by0); } corner(x, y, p[o[i] * 2]); } n_mesh(0) = n_wheel(0); }
-/* Zap rays, sparks and the like: anything plain that goes past the picture's edge */
-static void ray_add(const uint32_t *p, int nv, int step)
+/* The console leaves out any triangle more than 1023 dots wide or 511 high, and our enlarging makes some that big. Those we draw whole. */
+static float huge_[3][60 * 6][5]; static int h_[3];
+#define huge(age) huge_[(w0 + 3 - (age)) % 3]
+#define n_huge(age) h_[(w0 + 3 - (age)) % 3]
+static int too_big(float (*q)[2], int nv) { for (int t = 0; t < nv - 2; t++) for (int i = 0; i < 3; i++) for (int k = 0; k < i; k++) if (fabsf(q[t + i][0] - q[t + k][0]) >= 1023 || fabsf(q[t + i][1] - q[t + k][1]) >= 511) return 1; return 0; }
+/* Zap rays, sparks and the like: anything plain that goes past the picture's edge. Returns 1 if the game should not draw it */
+static int ray_add(const uint32_t *p, int nv, int step)
 {
     float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= q[i][0] < 0 || q[i][0] > 320 || q[i][1] < 0 || q[i][1] > 240; }
-    static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (!out || n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < (nv == 4 ? 6 : 3); i++) corner(q[o[i]][0], q[o[i]][1], p[step == 2 && o[i] ? o[i] * 2 : 0]);
+    static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (!out) return 0; const int n = nv == 4 ? 6 : 3;
+    if (too_big(q, nv) && n_huge(0) + 6 <= 60 * 6) { for (int i = 0; i < n; i++) { const uint32_t c = p[step == 2 && o[i] ? o[i] * 2 : 0]; float *v = huge(0)[n_huge(0)++]; v[0] = q[o[i]][0]; v[1] = q[o[i]][1]; for (int k = 0; k < 3; k++) v[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1; }
+    if (n_wheel(0) + 6 > PANELS * 6) return 0; for (int i = 0; i < n; i++) corner(q[o[i]][0], q[o[i]][1], p[step == 2 && o[i] ? o[i] * 2 : 0]); return 0;
+}
+/* Things with a picture on them: rings, sparks, enemies, letters. The pictures are 256 x 256 pages in the console's video memory, coloured by a list of up to
+   256 colours. We unpack the few that are needed. In ours, alpha 0 = nothing there, 128 = may be see-through, 255 = solid. */
+#define PAGES 10
+static struct { uint32_t key; int used, stale, dirty; GLuint tex; uint32_t px[65536]; } *page_; static int page_t;
+static int page_get(uint32_t page, uint32_t clut, const uint16_t *vram)
+{
+    const uint32_t key = (page & 0x19f) << 16 | clut | 1u << 31; int k = 0; if (!page_ && !(page_ = calloc(PAGES, sizeof *page_))) return -1;
+    for (k = 0; k < PAGES && page_[k].key != key; k++) {} if (k < PAGES) { page_[k].used = page_t; if (page_t - page_[k].stale < 90) return k; } else { k = 0; for (int i = 1; i < PAGES; i++) if (page_[i].used < page_[k].used) k = i; if (page_[k].used >= page_t - 3 && page_[k].key) return -1; }
+    const int tx = (page & 15) * 64, ty = (page >> 4 & 1) * 256, bits = page >> 7 & 3; const uint16_t *pal = vram + (clut >> 6 & 511) * 1024 + (clut & 63) * 16; uint32_t col[256]; if (bits > 1) return -1;
+    for (int i = 0; i < 256; i++) { const int c = (clut & 63) * 16 + i < 1024 ? pal[i] : 0, r = c & 31, g = c >> 5 & 31, b = c >> 10 & 31; col[i] = c ? (uint32_t)(r << 3 | r >> 2) | (uint32_t)(g << 3 | g >> 2) << 8 | (uint32_t)(b << 3 | b >> 2) << 16 | (c & 0x8000 ? 128u : 255u) << 24 : 0; }
+    for (int y = 0; y < 256; y++) { const uint16_t *v = vram + (ty + y) * 1024; uint32_t *o = page_[k].px + y * 256; if (bits) for (int x = 0; x < 256; x++) o[x] = col[v[(tx + x / 2) & 1023] >> (x & 1) * 8 & 255]; else for (int x = 0; x < 256; x++) o[x] = col[v[(tx + x / 4) & 1023] >> (x & 3) * 4 & 15]; }
+    page_[k].key = key; page_[k].used = page_[k].stale = page_t; page_[k].dirty = 1; return k;
+}
+static void page_bind(int k) { if (!page_[k].tex) { gGenTextures(1, &page_[k].tex); page_[k].dirty = 1; } bind(0, page_[k].tex); if (page_[k].dirty) { page_[k].dirty = 0; gTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, page_[k].px); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); } }
+#define SPRITES 160
+struct spv { float x, y, u, v, r, g, b, f, a; };                              /* a corner. f, a: how the see-through dots mix: f times ours, plus 1 - a times what was there */
+static struct sprites { int n; short page[SPRITES]; struct spv v[SPRITES * 6]; } spr_[3], msg_;
+#define spr(age) spr_[(w0 + 3 - (age)) % 3]
+static void sprite_add(struct sprites *S, const uint32_t *p, int nv, int step, const float (*q)[2], const uint16_t *vram)
+{
+    static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (S->n >= SPRITES || (nv == 4 ? 0 : 1)) { if (S->n >= SPRITES) return; } const uint32_t page = p[2 + step] >> 16; const int k = page_get(page, p[2] >> 16 & 0x7fff, vram); if (k < 0) return;
+    static const float F_[4] = { .5f, 1, 1, .25f }, A_[4] = { .5f, 0, 0, 0 }; const int semi = p[0] >> 25 & 1, mode = page >> 5 & 3, raw = p[0] >> 24 & 1; if (semi && mode == 2) return; S->page[S->n] = k; struct spv *v = S->v + S->n++ * 6;
+    for (int i = 0; i < 6; i++) { const int j = nv == 4 ? o[i] : i < 3 ? i : 2; const uint32_t c = raw ? 0x808080 : p[step == 3 ? j * 3 : 0], w = p[2 + j * step]; v[i] = (struct spv){ q[j][0], q[j][1], ((w & 255) + .02f) / 256, ((w >> 8 & 255) + .02f) / 256, (c & 255) / 128.f, (c >> 8 & 255) / 128.f, (c >> 16 & 255) / 128.f, semi ? F_[mode] : 1, semi ? A_[mode] : 1 }; }
+}
+static void pic_add(const uint32_t *p, int nv, int step, const uint16_t *vram)      /* only if it goes past the edge of the picture, but not if it is all on the far side of it */
+{
+    float q[4][2], x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); if (q[i][0] < x0) x0 = q[i][0]; if (q[i][0] > x1) x1 = q[i][0]; if (q[i][1] < y0) y0 = q[i][1]; if (q[i][1] > y1) y1 = q[i][1]; }
+    if (x0 >= 0 && x1 <= 320 && y0 >= 0 && y1 <= 240) return; sprite_add(&spr(0), p, nv, step, (const float (*)[2])q, vram);
+}
+static void sprites_draw(const struct sprites *S, float a, float b, float c, float d, float bright)
+{
+    if (!S->n) return; gUseProgram(pr_pic); gUniform4f(U(pr_pic, "fit"), a, b, c, d); gUniform1f(U(pr_pic, "bright"), bright); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); gEnableVertexAttribArray(1); gEnableVertexAttribArray(2);
+    gVertexAttribPointer(0, 4, GL_FLOAT, 0, sizeof *S->v, S->v); gVertexAttribPointer(1, 3, GL_FLOAT, 0, sizeof *S->v, &S->v->r); gVertexAttribPointer(2, 2, GL_FLOAT, 0, sizeof *S->v, &S->v->f);
+    for (int i = 0; i < S->n;) { int n = 1; while (i + n < S->n && S->page[i + n] == S->page[i]) n++; page_bind(S->page[i]); gDrawArrays(GL_TRIANGLES, i * 6, n * 6); i += n; } gDisableVertexAttribArray(1); gDisableVertexAttribArray(2);
+}
+/* Messages ("Collect powerups"). We take the letters out of the game's picture and let them fly out of the web, to float in the free space below it. */
+static struct { uint32_t sum; int age, gone; float mx, my, hh; struct sprites s; } M; static uint32_t msg_sum; static float msg_y; static uint32_t now_page; static struct sprites life;      /* the game's own picture of a life */
+static void letter_add(const uint32_t *p, int nv, int step, const uint16_t *vram) { float q[4][2]; for (int i = 0; i < nv; i++) { q[i][0] = (int16_t)p[1 + i * step]; q[i][1] = (int16_t)(p[1 + i * step] >> 16); msg_sum = msg_sum * 31 + (p[2 + i * step] & 0xffff); } sprite_add(&msg_, p, nv, step, (const float (*)[2])q, vram); }
+static void msg_step(void)                                                    /* once a step, after the game's shapes */
+{
+    if (msg_.n) { if (msg_sum != M.sum || M.gone > 12) { M.sum = msg_sum; M.age = 0; } M.gone = 0; M.s = msg_; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < msg_.n * 6; i++) { const struct spv *v = &msg_.v[i]; if (v->x < x0) x0 = v->x; if (v->x > x1) x1 = v->x; if (v->y < y0) y0 = v->y; if (v->y > y1) y1 = v->y; }
+        if (!M.age) M.mx = (x0 + x1) / 2; M.mx += ((x0 + x1) / 2 - M.mx) * .1f; M.my = (y0 + y1) / 2; M.hh = (y1 - y0) / 2; } else M.gone++;
+    M.age++; msg_.n = 0; msg_sum = 7; page_t++;
 }
 static void dot_add(uint32_t c, uint32_t w)
 {
@@ -71,13 +122,14 @@ static uint32_t low[24], edge[8][2], webcol; static int nlow, nedge;
 static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) return cut; const float dx = X_(cut) - X_(in), dy = Y_(cut) - Y_(in); float best = 3; uint32_t r = cut; for (int i = 0; i < nlow; i++) { const float ex = X_(low[i]) - X_(in), ey = Y_(low[i]) - Y_(in), off = fabsf(ex * dy - ey * dx) / (sqrtf(dx * dx + dy * dy) + .1f); if (ex * dx + ey * dy > 0 && off < best) { best = off; r = low[i]; } } return r; }
 static void prims(uint32_t *d, int n, const uint16_t *vram)
 {
-    (void)vram;
     for (int i = 0; i < n;) {
         uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60) || (c >= 0x80 && c < 0xe0) || i + l > n) return;
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
-            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && !(c & 4) && !cover) ray_add(p, nv, step);
+            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
+            if (lift && page == 0xb0 && (p[2] >> 8 & 255) >= 128) { letter_add(p, nv, step, vram); memset(p, 0, l * 4); i += l; continue; }      /* a letter of a message */
+            if (lift && c & 4 && page != 0xb0 && (c & 0xfc) != 0x3c && !cover) pic_add(p, nv, step, vram);
             if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
             if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
             else if (lift && !cover) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
@@ -86,13 +138,14 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         } else if ((c & 0xf8) == 0x68) { if (P0.dots < 80) { const int k = P0.dots; const float y = Y_(p[1]); if (spark[k].x != X_(p[1])) spark[k].v = 0; else if (y >= spark[k].y) spark[k].v += (y - spark[k].y - spark[k].v) * .2f; spark[k].x = X_(p[1]); spark[k].y = y; spark[k].c = p[0]; } P0.dots++; if (lift) dot_add(p[0], p[1]); if (lift) p[1] = cam(p[1]); }        /* a dot: stars and sparks */
         else if ((c & 0xfc) == 0x64) {
             const int x = X_(p[1]), y = Y_(p[1]), w = p[3] & 0xffff, h = p[3] >> 16; int hud = 0;
-            if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) hud = 1; else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++; else if (h > 200) { P0.smear = 1; dim(0) = p[0] & 0xffffff; }
+            if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) { hud = 1; if (lift && !life.n) { const uint32_t u = p[2] & 255, v = p[2] >> 8 & 255, cl = p[2] & 0xffff0000u, pg = now_page << 16; const uint32_t q[9] = { 0x2c808080, 0, u | v << 8 | cl, 0, (u + 24) | v << 8 | pg, 0, u | (v + 18) << 8, 0, (u + 24) | (v + 18) << 8 }; static const float at[4][2] = { { 0, 0 }, { 24, 0 }, { 0, 18 }, { 24, 18 } }; sprite_add(&life, q, 4, 2, at, vram); } } else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++; else if (h > 200) { P0.smear = 1; dim(0) = p[0] & 0xffffff; }
             if (hud && lift) { memset(p, 0, l * 4); if (nedge) { nedge--; p[0] = 0x50000000 | webcol; p[1] = cam(edge[nedge][0]); p[2] = webcol; p[3] = cam(edge[nedge][1]); } }
         }
+        if (c == 0xe1) now_page = p[0] & 0x1ff;
         i += l;
     }
 }
-static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; n_wheel(0) = n_mesh(0) = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
+static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; n_wheel(0) = n_mesh(0) = n_huge(0) = spr(0).n = 0; if (P1.digit) life.n = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
 /* On a very tall phone the wheel can just miss the corners, so we give its rim (the last 16 of 256 panels) one more ring, shading back inwards */
 static void wheel_rim(void)
 {
@@ -100,7 +153,7 @@ static void wheel_rim(void)
     for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][5]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 12); }
         static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++) memcpy(w[n_wheel(0)++], v[o[i]], sizeof v[0]); }
 }
-static void prims_end(void) { wheel_rim(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+static void prims_end(void) { wheel_rim(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
 static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
@@ -134,6 +187,7 @@ static void view(int stepped)
     const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
     map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
     txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;
+    { static float at; const float web = mid_y + bh * sc * .5f, free_ = H - (touchy ? 74 : 4) * un - web, y = land ? H * .84f : web + clampf(free_ * .36f, 14 * un, 90 * un); at = view_snap || !at ? y : at + (y - at) * .1f; msg_y = clampf(at, 0, H - 26 * un); }
 }
 /* a place in the game's picture (0..1) to a place on the screen (0..1) */
 static float gx(float x) { return (x - map_[2]) / map_[0]; } static float gy(float y) { return (y - map_[3]) / map_[1]; }
@@ -267,12 +321,19 @@ static void sparks(void)
     for (int q = 0; q < 6; q++) { for (int i = 0; i < n_spark; i++) for (int k = -2; k <= 2; k++) for (int j = -1; j <= 1; j++) { if (!land && j) continue; const float y = spark[i].y + k * 240 - q * (spark[i].v + .4f) * 1.3f; if (y >= 0 && y < 240 && !j) continue; const float sx = ox + (spark[i].x + j * 320) * px, sy = oy + y * py; if (sy < -4 || sy > SH / un || sx < -4 || sx > uw) continue; rect(sx, sy, px, py * (q ? 1 : 1.4f), -1, -1, 0, 0); }
         const uint32_t c = spark[0].c; text_out((c & 255) / 255.f, (c >> 8 & 255) / 255.f, (c >> 16 & 255) / 255.f, 1 - q * .16f); }
 }
+static void msg_draw(void)
+{
+    if (!M.s.n || M.gone > 14 || !(ingame > .3f && P1.digit)) return; const float k = SW < pad_top * 1.2f ? SW * .95f / 300 : pad_top * 1.05f / 300, in = clampf(M.age / 26.f, 0, 1), e = 1 - (1 - in) * (1 - in) * (1 - in), out = 1 - M.gone / 15.f;
+    const float home = voy + 120 * vsy, sc = k * (.22f + .78f * e) * (1 + .12f * (1 - out)), drift = land ? 0 : clampf((M.age - 26) * .11f, 0, 34) * un + sinf(M.age * .045f) * 3 * un, y = home + (msg_y - home) * e + drift * e, x = SW / 2.f + (M.mx - 160) * sc;
+    const float ax = 2 * sc / SW, ay = -2 * sc / SH, cx = 2 * x / SW - 1 - M.mx * ax, cy = 1 - 2 * y / SH - M.my * ay, b = out * clampf(M.age / 7.f, 0, 1);
+    for (int i = 0; i < 8; i++) { const float r = (i & 1 ? 2.6f : 1.4f) * un, t = i * .7854f; sprites_draw(&M.s, ax, ay, cx + 2 * r * cosf(t) / SW, cy + 2 * r * sinf(t) / SH, b * .04f * (.6f + O[O_GLOW].v * .12f)); } sprites_draw(&M.s, ax, ay, cx, cy, b);      /* a soft glow, then the letters */
+}
 static void phone_hud(void)
 {
     char s[64]; const float x = 14 + in_l, y = in_t + 8; const int play = ingame > .3f && P1.digit;
     if (play) {
         snprintf(s, sizeof s, "%ld", score); textz(x + 1, y + 1, 1.9f, s); text_out(0, 0, 0, .7f); textz(x, y, 1.9f, s); text_out(1, 1, 1, .95f);
-        for (int i = 0; i < lives && i < 8; i++) { const float a = x + 2 + i * 22, b = y + 44; rect(a, b, 4, 10, -1, -1, 0, 0); rect(a + 4, b + 7, 8, 4, -1, -1, 0, 0); rect(a + 12, b, 4, 10, -1, -1, 0, 0); } text_out(1, .9f, .15f, .95f);      /* a claw for each life */
+        if (life.n) { const float k = 1.25f * un, ax = 2 * k / SW, ay = -2 * k / SH; for (int i = 0; i < lives && i < 8; i++) sprites_draw(&life, ax, ay, 2 * (x - 1 + i * 30) * un / SW - 1, 1 - 2 * (y + 36) * un / SH, 1); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); }      /* a claw for each life */
         snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f);
         if (!flippad()) { button_draw(&b_auto, O[O_AUTO].v ? "AUTO ON" : "AUTO", O[O_AUTO].v, .3f, 1, .5f); button_draw(&b_zap, "ZAP", hold_zap > 0, 1, .55f, .2f); if (r16(A_ZAP) <= 0) { box(b_zap.x, b_zap.y, b_zap.w, b_zap.h, 0, 0, 0, .5f); } }
         if (!steered && toast_t <= 0 && !O[O_STEER].v && !flippad() && !P1.paused) { centre(uw / 2, uh - (land ? 40 : 108), 1, "Slide your thumb to steer"); text_out(1, 1, 1, .8f); }
@@ -306,7 +367,7 @@ static void list_draw(void)
 }
 static void phone_text(void)
 {
-    char s[96]; static float show; show += (((P1.dots > 100 && !P1.digit) ? 1 : ingame) - show) * .1f; if (!menu && show > .02f) stars(show); if (n_spark) sparks(); if (menu) list_draw(); else phone_hud();
+    char s[96]; static float show; show += (((P1.dots > 100 && !P1.digit) ? 1 : ingame) - show) * .1f; if (!menu && show > .02f) stars(show); if (n_spark) sparks(); if (!menu && M.s.n) { msg_draw(); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); } if (menu) list_draw(); else phone_hud();
     if (O[O_FPS].v && !menu) { snprintf(s, sizeof s, "%.0f FPS %.1fms", shown_fps, work_ms); textz(uw - 8 - strlen(s) * 8, in_t + 52, .8f, s); text_out(1, 1, .3f, .8f); }
     if (toast_t > 0) { toast_t--; const float a = clampf(toast_t / 30.f, 0, 1); float z = 1; if (strlen(toast) * 10 > uw - 30) z = (uw - 30) / (strlen(toast) * 10); const float w = strlen(toast) * 10 * z, y = menu ? uh - 44 : uh - 110; box(uw / 2 - w / 2 - 10, y, w + 20, 28, 0, 0, 0, .75f * a); centre(uw / 2, y + 14 - 10 * z, z, toast); text_out(1, 1, 1, a); }
 }

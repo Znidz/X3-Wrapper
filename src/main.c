@@ -188,7 +188,7 @@ static uint16_t px(int x, int y) { return frame[(y * fh / 240) * fw + x * fw / 3
 
 /* Where the American disc keeps things (found by comparing memory with the screen) */
 enum { A_SCORE = 0x99130,       /* one digit in each byte, ones first */ A_NODES = 0x99234, /* chain of everything on the web; the claw comes first */
-       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348, A_POWER = 0x992d8 /* how many power-ups you have picked up on this level */ };
+       A_LEVEL = 0x992ec, A_LEVEL2 = 0x992ea, A_TYPE = 0x992fa, /* 4 = Tempest X */ A_LIVES = 0x9931a, A_SELECT = 0x99346, /* 1 = choosing a level, and until the first one is done if you start above level 1 */ A_ZAP = 0x99348, A_STATE = 0x992a4, /* what the game is doing: 0x2012 = sliding to the level before, 0x2002 = level chosen */ A_MODE = 0x992fe, A_CLAW = 0x99120, A_POWER = 0x992d8 /* how many power-ups you have picked up on this level */ };
 static uint8_t *ram; static int r16(uint32_t a) { return (int16_t)(ram[a] | ram[a + 1] << 8); } static void w16(uint32_t a, int v) { ram[a] = v; ram[a + 1] = v >> 8; } static uint32_t r32(uint32_t a) { return ram[a] | ram[a + 1] << 8 | ram[a + 2] << 16 | (uint32_t)ram[a + 3] << 24; }
 static long get_score(void) { long s = 0; for (int i = 7; i >= 0; i--) s = s * 10 + (ram[A_SCORE + i] < 10 ? ram[A_SCORE + i] : 0); return s; }
 static void set_score(long s) { for (int i = 0; i < 8; i++, s /= 10) ram[A_SCORE + i] = s % 10; }
@@ -210,10 +210,12 @@ static void start_keep(void) { if (jobt) { SDL_WaitThread(jobt, 0); jobt = 0; } 
 static void restart_best(int l) { if (!state_load("save/start.state")) { say("Start a Tempest X game once first"); return; } rs_step = 0; rs_level = l; lives = -1; char s[64]; snprintf(s, sizeof s, "Level %d: %ld points, %d lives", l + 1, best_score[l], best_lives[l] ? best_lives[l] : 3); say(s); }
 static void before_step(void)
 {
-    auto_on = 0; if (rs_step < 0) return; auto_on = 1; auto_pad = rs_step >= 6 && rs_step < 12;
-    if (rs_step >= 4 && rs_step < 14) { w16(A_LEVEL, rs_level); w16(A_LEVEL2, rs_level); }
-    if (rs_step >= 46 && rs_step < 50) { set_score(best_score[rs_level]); w16(A_LIVES, best_lives[rs_level] ? best_lives[rs_level] : 3); w16(A_SELECT, 0); }      /* and no bonus for starting high: it would swell the best scores */
-    if (++rs_step > 52) { rs_step = -1; auto_on = 0; }
+    auto_on = 0; if (rs_step < 0 || !ram) return; auto_on = 1; auto_pad = 0; const unsigned st = r32(A_STATE);
+    /* The web is loaded as the select screen slides from one level to the next. So we say we are a step too far, and have it slide back by one. */
+    if (rs_step == 2) { const int over = 2 - r16(A_MODE); w16(A_LEVEL, rs_level + over); w16(A_LEVEL2, rs_level + over); w16((r32(A_CLAW) & 0x1fffff) + 0x34, 0); w16((r32(A_CLAW) & 0x1fffff) + 0x36, 0); w16(A_STATE, 0x2012); }
+    if (rs_step > 27 && rs_step < 400) { if (st == 0x2002 || st == 0x2004) rs_step = 400; else auto_pad = rs_step % 6 < 3; }      /* fire, until it listens */
+    if (rs_step >= 400) { set_score(best_score[rs_level]); w16(A_LIVES, best_lives[rs_level] ? best_lives[rs_level] : 3); w16(A_SELECT, 0); }      /* and no bonus for starting high: it would swell the best scores */
+    if (++rs_step > 404) { rs_step = -1; auto_on = 0; }
 }
 static void follow(int now)                                   /* reads the game's memory, once a step */
 {
@@ -265,13 +267,13 @@ GLF(X)
 #undef X
 static SDL_Window *win; static SDL_GLContext ctx;
 static GLuint tex_game, tex_font, fb_scr; static int tw, th; static struct { GLuint t, f; int w, h; } fb[9]; enum { F_T0, F_T1, F_G0, F_G1, F_W0, F_W1, F_BACK, F_WHEEL, F_WHEEL2 };
-static GLuint pr_trail[2], pr_bright, pr_blur, pr_back, pr_mix[8], pr_txt, pr_wheel, pr_copy; static int wheel_now;
+static GLuint pr_trail[2], pr_bright, pr_blur, pr_back, pr_mix[8], pr_txt, pr_wheel, pr_copy, pr_pic; static int wheel_now;
 
 static GLuint shader(GLenum k, const char *def, const char *src) { const char *s[2] = { def, src }; GLuint h = gCreateShader(k); gShaderSource(h, 2, s, 0); gCompileShader(h); GLint ok; gGetShaderiv(h, GL_COMPILE_STATUS, &ok); if (!ok) { char l[900]; gGetShaderInfoLog(h, 900, 0, l); printf("shader: %s\n", l); } return h; }
 static GLuint prog(const char *vs, const char *def0, const char *fs)
 {
     char def[120]; snprintf(def, sizeof def, "%s%s", phone ? "#define PHONE\n" : "", def0);
-    GLuint p = gCreateProgram(); gAttachShader(p, shader(GL_VERTEX_SHADER, "", vs)); gAttachShader(p, shader(GL_FRAGMENT_SHADER, def, fs)); gBindAttribLocation(p, 0, "p"); gBindAttribLocation(p, 1, "c"); gLinkProgram(p);
+    GLuint p = gCreateProgram(); gAttachShader(p, shader(GL_VERTEX_SHADER, "", vs)); gAttachShader(p, shader(GL_FRAGMENT_SHADER, def, fs)); gBindAttribLocation(p, 0, "p"); gBindAttribLocation(p, 1, "c"); gBindAttribLocation(p, 2, "m"); gLinkProgram(p);
     GLint ok; gGetProgramiv(p, GL_LINK_STATUS, &ok); if (!ok) printf("shader link failed\n");
     gUseProgram(p); static const char *n[] = { "cur", "trail", "glow", "wide", "back", "prev", "wheel" }; for (int i = 0; i < 7; i++) gUniform1i(gGetUniformLocation(p, n[i]), i); return p;
 }
@@ -302,7 +304,7 @@ static int gl_things(void)                                   /* also when Androi
     tex_game = 0; GLint sf = 0; void (GL_APIENTRY *geti)(GLenum, GLint *) = (void *)SDL_GL_GetProcAddress("glGetIntegerv"); if (geti) geti(GL_FRAMEBUFFER_BINDING, &sf); fb_scr = sf;
     gPixelStorei(GL_UNPACK_ALIGNMENT, 1); tex_font = texture(FW, FH, GL_LUMINANCE, GL_UNSIGNED_BYTE, font_px, 0);
     memset(fb, 0, sizeof fb); if (!phone) targets(320, 240);
-    pr_trail[0] = prog(VS, "", FS_TRAIL); pr_trail[1] = prog(VS, "#define SOFT\n", FS_TRAIL); pr_bright = prog(VS, "", FS_BRIGHT); pr_blur = prog(VS, "", FS_BLUR); pr_back = prog(VS, "", FS_BACK); pr_txt = prog(VS_TXT, "", FS_TXT); if (phone) pr_wheel = prog(VS_WHEEL, "", FS_WHEEL), pr_copy = prog(VS, "", FS_COPY);
+    pr_trail[0] = prog(VS, "", FS_TRAIL); pr_trail[1] = prog(VS, "#define SOFT\n", FS_TRAIL); pr_bright = prog(VS, "", FS_BRIGHT); pr_blur = prog(VS, "", FS_BLUR); pr_back = prog(VS, "", FS_BACK); pr_txt = prog(VS_TXT, "", FS_TXT); if (phone) pr_wheel = prog(VS_WHEEL, "", FS_WHEEL), pr_copy = prog(VS, "", FS_COPY); pr_pic = prog(VS_PIC, "", FS_PIC);
     for (int i = 0; i < 8; i++) { char d[80]; snprintf(d, sizeof d, "%s%s%s", i & 1 ? "#define WAVE\n" : "", i & 2 ? "#define SCAN\n" : "", i & 4 ? "#define SOFT\n" : ""); pr_mix[i] = prog(VS, d, FS_MIX); }
     gEnableVertexAttribArray(0); return 1;
 }
@@ -369,12 +371,13 @@ static void phone_asp(GLuint p, float x, float y) { if (phone) { gUniform2f(U(p,
 /* What reaches past the edge of the game's picture: the coloured pattern everywhere, then rays and sparks only outside the picture, since they are in it already */
 static void wheel_draw(int W, int H)
 {
-    const int n = n_wheel(2), m = n_mesh(2), old = F_WHEEL + wheel_now; const uint32_t dm = dim(2); static int lit; if (!n && !dm) { lit = 0; return; } wheel_now ^= 1; into(F_WHEEL + wheel_now); const float kx = (float)fb[F_WHEEL].w / W, ky = (float)fb[F_WHEEL].h / H; gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT);
-    if (dm && lit) { gUseProgram(pr_copy); bind(0, fb[old].t); gUniform2f(U(pr_copy, "flip"), 0, 0); gUniform4f(U(pr_copy, "col"), (dm & 255) / 128.f, (dm >> 8 & 255) / 128.f, (dm >> 16 & 255) / 128.f, 1); quad(); } lit = 1; if (!n) return;
+    const int n = n_wheel(2), m = n_mesh(2), old = F_WHEEL + wheel_now; const uint32_t dm = dim(2); static int lit; const int big = n_huge(2); if (!n && !dm && !big && !spr(2).n) { lit = 0; return; } wheel_now ^= 1; into(F_WHEEL + wheel_now); const float kx = (float)fb[F_WHEEL].w / W, ky = (float)fb[F_WHEEL].h / H; gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT);
+    if (dm && lit) { gUseProgram(pr_copy); bind(0, fb[old].t); gUniform2f(U(pr_copy, "flip"), 0, 0); gUniform4f(U(pr_copy, "col"), (dm & 255) / 128.f, (dm >> 8 & 255) / 128.f, (dm >> 16 & 255) / 128.f, 1); quad(); } lit = 1; const float fx = 2 * vsx / W, fy = 2 * vsy / H, fz = 2 * vox / W - 1, fw_ = 2 * voy / H - 1;
     gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]);
     if (m) gDrawArrays(GL_TRIANGLES, 0, m);
-    if (n > m) { const int x0 = vox * kx + 2, x1 = (vox + 320 * vsx) * kx - 3, y0 = voy * ky + 2, y1 = (voy + 240 * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
-        gEnable(GL_SCISSOR_TEST); for (int i = 0; i < 4; i++) if (r[i][2] > 0 && r[i][3] > 0) { gScissor(r[i][0], r[i][1], r[i][2], r[i][3]); gDrawArrays(GL_TRIANGLES, m, n - m); } gDisable(GL_SCISSOR_TEST); }
+    if (n > m || spr(2).n) { const int x0 = vox * kx + 2, x1 = (vox + 320 * vsx) * kx - 3, y0 = voy * ky + 2, y1 = (voy + 240 * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
+        gEnable(GL_SCISSOR_TEST); for (int i = 0; i < 4; i++) if (r[i][2] > 0 && r[i][3] > 0) { gScissor(r[i][0], r[i][1], r[i][2], r[i][3]); gBlendFunc(GL_ONE, GL_ONE); if (n > m) { gUseProgram(pr_wheel); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]); gDrawArrays(GL_TRIANGLES, m, n - m); } sprites_draw(&spr(2), fx, fy, fz, fw_, 1); } gDisable(GL_SCISSOR_TEST); }
+    if (big) { gUseProgram(pr_wheel); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, huge(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &huge(2)[0][2]); gDrawArrays(GL_TRIANGLES, 0, big); }
     gDisableVertexAttribArray(1); gDisable(GL_BLEND);
 }
 static void hue_matrix(float a, float *m) { float c = cosf(a), s = sinf(a), k = (1 - c) / 3, q = s * .57735f; float t[9] = { c + k, k + q, k - q, k - q, c + k, k + q, k + q, k - q, c + k }; memcpy(m, t, sizeof t); }
@@ -572,7 +575,8 @@ int main(int argc, char **argv)
             if (f % 600 == 599) card_save();
         }
         static int shown; const Uint64 d0 = SDL_GetPerformanceCounter(); ns += steps; draw((apart ? shown : steps) > 0); shown = steps; const double dm = (SDL_GetPerformanceCounter() - d0) * 1000 / hz; dsum += dm;
-        if (tests && getenv("X3_BEST") && f == tests / 2 && rs_step < 0) { best_at = best_top; restart_best(best_at); }
+        if (tests && getenv("X3_SAVE") && f == tests - 1) state_save(getenv("X3_SAVE"));
+        if (tests && getenv("X3_BEST") && f == (tests < 800 ? tests / 2 : 300) && rs_step < 0) { best_at = best_top; restart_best(best_at); }
         if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; menu_at = 2; draw(0); shot("shots/menu.ppm"); menu = 0; }
         if (tests && f % every == 0) { char s[64]; snprintf(s, sizeof s, "shots/%05d.ppm", f); shot(s); }
         if (tests && f >= tests) break;

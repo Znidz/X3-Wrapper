@@ -1,6 +1,6 @@
 /* GROOVE-36 - engine.c : sequencer, sampler, synths, noise, filters, LFOs, effects. GPL-3.0-or-later. */
 #include "engine.h"
-extern int mz_pads; float mz_soft = 1, mz_band = 1;
+extern int mz_pads; float mz_soft = 1, mz_band = 1; void (*mz_extra)(float *, float *, float *, float *, int);
 #include "dsp.h"
 #include "x0x/rx_acid.h"         /* the 303 voice: ReplicantX0X by DanimanX, MIT licence */
 #include <math.h>
@@ -662,6 +662,7 @@ void eng_render(float *out, int frames)
             if (v->rat_left) { v->rat_t -= n; if (v->rat_t <= 0) { v->rat_left--; v->rat_t += v->rat_gap; voice_start(t, v->rat_note, v->rat_vel * .85f, v->rat_gate, 0); } }
         }
         if (PJ.g[G_AMB] || mz_pads) { const int gb = gon && gto; amb_render(gb ? bL : mL, gb ? bR : mR, gb ? br : sr, n); }
+        if (mz_extra) mz_extra(mL, mR, sd, sr, n);                /* X3 Wrapper: instruments of our own */
         if (gon) {
             /* the glitched sound feeds the delay and reverb too, as strongly as the clean one did on average */
             static float eb, ed, er; for (int i = 0; i < n; i++) { eb += (fabsf(bL[i] + bR[i]) * .5f - eb) * .001f; ed += (fabsf(bd[i]) - ed) * .001f; er += (fabsf(br[i]) - er) * .001f; }

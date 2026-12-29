@@ -6,6 +6,7 @@
   - 303 voice (`src/groove/x0x`) and the models behind the 909 kit: ReplicantX0X by Daniel Rojas Grasset (DanimanX), MIT.
   - CR-78 kit: from oramics/sampled, listed there as public domain.
   - Jungle breaks (`music/kits/JUNGLE BREAKS`): original patterns made for GROOVE-36, played on the AVL Drumkits 1.1 by Glen MacArthur. CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/
+- Piano and arpeggio (`src/oldskool.c`): made for X3 Wrapper from sine waves, no samples used.
 - `src/libretro.h`: the RetroArch team, MIT.
 - Menu lettering: DejaVu Sans Mono Bold, free licence, https://dejavu-fonts.github.io
 

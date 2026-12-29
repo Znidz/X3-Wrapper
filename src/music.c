@@ -16,7 +16,8 @@
 #include <string.h>
 #include "groove/song.h"
 #include "music.h"
-extern int mz_pads; extern float mz_level, mz_cut, mz_soft, mz_band; void mz_chord(const int *);
+#include "oldskool.h"
+extern int mz_pads; extern float mz_level, mz_cut, mz_soft, mz_band; void mz_chord(const int *); extern void (*mz_extra)(float *, float *, float *, float *, int);
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 static int R(int a, int b) { return a + rand() % (b - a + 1); }
 static void nolock(int on) { (void)on; }                      /* only our thread touches the engine */
@@ -36,8 +37,8 @@ static void use_kit(const Sample *k) { for (int i = 0; i < NDRUM; i++) eng_set_s
 static void use_break(int t, int b, int level) { eng_set_sample(t, dup(&brk[b])); PJ.p[t][P_BRK] = 1; PJ.p[t][P_LEVEL] = level; PJ.p[t][P_REVERB] = 10; PJ.p[t][P_FIT] = 1; }
 
 /* ---------------------------------------------------------------- what you like */
-enum { T_CHORDS, T_LEAD, T_BREAK, T_TOPS, T_TEMPO, T_RHYTHM, T_KEY, T_MOVE, T_BASS, T_SQUELCH, NTRAIT };
-static const int nval[3][NTRAIT] = { { 4, 2, 8, 8, 4, 5, 7, 3, 2, 1 }, { 4, 3, 1, 8, 4, 4, 7, 3, 2, 4 }, { 4, 2, 1, 1, 5, 3, 7, 3, 1, 1 } };          /* how many choices each trait has: jungle, rave, ambient */
+enum { T_CHORDS, T_LEAD, T_BREAK, T_TOPS, T_TEMPO, T_RHYTHM, T_KEY, T_MOVE, T_BASS, T_SQUELCH, T_KEYS, NTRAIT };
+static const int nval[3][NTRAIT] = { { 4, 2, 8, 8, 4, 5, 7, 3, 2, 1, 3 }, { 4, 3, 1, 8, 4, 4, 7, 3, 2, 4, 3 }, { 4, 2, 1, 1, 5, 3, 7, 3, 1, 1, 2 } };          /* how many choices each trait has: jungle, rave, ambient */
 #define NLV 101
 typedef struct { signed char t[NTRAIT]; unsigned seed; } Recipe;
 static float like[3][NTRAIT][8]; static Recipe kept[3][NLV]; static unsigned char keep[3][NLV], variant[3][NLV]; static Recipe now_; static int now_i, now_l;
@@ -48,7 +49,7 @@ static void taste_load(void)
     FILE *f = fopen(TASTE, "r"); char w[16]; if (!f) return;
     while (fscanf(f, "%15s", w) == 1) { int s, a, b; float x;
         if (!strcmp(w, "like")) { if (fscanf(f, "%d %d %d %f", &s, &a, &b, &x) == 4 && s >= 0 && s < 3 && a >= 0 && a < NTRAIT && b >= 0 && b < 8) like[s][a][b] = x < -4 ? -4 : x > 4 ? 4 : x; }
-        else if (!strcmp(w, "keep")) { Recipe r; int ok = fscanf(f, "%d %d %u", &s, &a, &r.seed) == 3; char ln[120] = "", *q = ln; if (!fgets(ln, sizeof ln, f)) ok = 0; for (int i = 0; i < NTRAIT; i++) { char *e; b = strtol(q, &e, 10); if (e != q) r.t[i] = b; else if (i == T_SQUELCH && s >= 0 && s < 3) r.t[i] = r.seed % nval[s][i]; else ok = 0; q = e; }      /* tunes kept before there was a squelch trait get one from their seed */
+        else if (!strcmp(w, "keep")) { Recipe r; int ok = fscanf(f, "%d %d %u", &s, &a, &r.seed) == 3; char ln[120] = "", *q = ln; if (!fgets(ln, sizeof ln, f)) ok = 0; for (int i = 0; i < NTRAIT; i++) { char *e; b = strtol(q, &e, 10); if (e != q) r.t[i] = b; else if (i == T_SQUELCH && s >= 0 && s < 3) r.t[i] = r.seed % nval[s][i]; else if (i == T_KEYS) r.t[i] = 0; else ok = 0; q = e; }      /* tunes kept before there was a squelch trait get one from their seed, and no piano */
             if (ok && s >= 0 && s < 3 && a >= 0 && a < NLV) { for (int i = 0; i < NTRAIT; i++) if (r.t[i] < 0 || r.t[i] >= nval[s][i]) ok = 0; if (ok) { kept[s][a] = r; keep[s][a] = 1; } } }
         else if (!strcmp(w, "next")) { if (fscanf(f, "%d %d %d", &s, &a, &b) == 3 && s >= 0 && s < 3 && a >= 0 && a < NLV) variant[s][a] = b; } }
     fclose(f);
@@ -132,6 +133,26 @@ static void lead(int p, int c, const Hook *h, int bars, int oct, int vary)      
 }
 /* The 303 bass. How far its filter "squelches" goes from 0 (round and soft) to 1 (screaming). Each tune has a range of its own, and moves about in
    it: more in the busy parts and in the thick of the action, and slowly up and down over sixteen bars. */
+/* The piano's part: a rhythm two bars long over the chords. C a chord, l the low note alone. In the quiet sections, and taking turns with the tune in the full ones. */
+static int piano_on; static const char *riff;
+static void keys_step(int sec, int c, int pos)
+{
+    if (!piano_on || !(sec == S_AIR || sec == S_TUNE || sec == S_FULL2)) return; const int q = pos % 16; const char w = riff[q]; if (w == '.' || (pos > 27 && w == 'l')) return;
+    int len = 1; while (q + len < 16 && riff[q + len] == '.') len++; const float st = 15.f / PJ.g[G_BPM], v = (q % 8 == 0 ? .86f : q % 4 == 2 ? .78f : .68f) * (sec == S_AIR ? .85f : 1) + R(-4, 4) * .01f, secs = st * (sec == S_AIR ? len * .95f : len > 2 ? 2.1f : len * .8f);
+    const int low = 36 + key + deg(ch[c]) + (key + deg(ch[c]) < 5 ? 12 : 0); if (w == 'l' || q == 0) os_note(OS_PIANO, low, v * .9f, -.15f, secs * 1.3f); if (w == 'l') return;
+    for (int i = 0; i < 4; i++) os_note(OS_PIANO, voic[c][i], v * (i == 3 ? 1 : .86f), i * .12f - .18f, secs); os_note(OS_PIANO, voic[c][3] + 12 > 88 ? voic[c][3] : voic[c][3] + 12, v * .72f, .2f, secs);
+}
+/* The arpeggiator: runs through the chord's notes one at a time, over two or three octaves, in one of six orders. Its filter opens and closes over eight bars. */
+static int arp_on, arp_way, arp_oct, arp_every;
+static void arp_step(int sec, int c, int pos, float heat)
+{
+    if (!arp_on || pos % arp_every || (sec == S_GROOVE && style != MM_AMBIENT)) return; static unsigned n; static float sweep; sweep += arp_every / 128.f; n = pos ? n + 1 : 0; const int len = 4 * arp_oct; int k;
+    static const signed char zig[4] = { 0, 2, 1, 3 }, tre[8] = { 0, 1, 2, 0, 1, 2, 0, 3 };
+    switch (arp_way) { case 0: k = n % len; break; case 1: k = len - 1 - n % len; break; case 2: { const int m = n % (2 * len - 2); k = m < len ? m : 2 * len - 2 - m; break; }
+        case 3: k = zig[n % 4] + 4 * (n / 4 % arp_oct); break; case 4: k = tre[n % 8] + 4 * (n / 8 % arp_oct); break; default: k = n % 2 ? 0 : n / 2 % len; }
+    const int note = voic[c][k % 4] + 12 * (k / 4) + (arp_oct < 3 && style != MM_AMBIENT ? 12 : 0); const float open = .5f - .5f * cosf(sweep * 6.2832f), v = .22f + .42f * open + .16f * heat + (pos % 4 == 0 ? .10f : 0) - (sec == S_AIR ? .06f : 0);
+    os_note(OS_ARP, note > 90 ? note - 12 : note, v, n % 2 ? .45f : -.45f, 15.f / PJ.g[G_BPM] * arp_every * (style == MM_AMBIENT ? 1.6f : .85f));
+}
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 static float squelch = -1, sq_lo, sq_hi; static int sq_rise;
 static void squelch_set(float q)
@@ -177,18 +198,22 @@ static void build(int st, int seed)
         PJ.p[0][P_LEVEL] = 100; PJ.p[2][P_LEVEL] = 84; PJ.p[2][P_REVERB] = 30; PJ.p[4][P_LEVEL] = 70; PJ.p[5][P_LEVEL] = 80; bk = 2; }
     else { g[G_BPM] = 88 + T[T_TEMPO] * 2; g[G_AMOOD] = 0; g[G_DTIME] = 9; g[G_RSIZE] = 112; g[G_SHIMMER] = 35; use_kit(kitCR); preset_apply(T_SYN1, 1); PJ.p[T_SYN1][P_ATTACK] = 50; PJ.p[T_SYN1][P_RELEASE] = 70; PJ.p[T_SYN1][P_LEVEL] = 100; preset_apply(T_SYN2, T[T_LEAD] ? 5 : 9); PJ.p[T_SYN2][P_LEVEL] = 100;
         mz_level = .75f; chords(T[T_CHORDS], 62); hb = 2; bk = 3; }
+    static const char *const pf[] = { "C..C..C..C..C.C.", "C..l.C..C..l.C.C", "C.lC..C.l.C..lC.", "..C...C...C...C.", "C..C..l.C..C..C." }, *const ps[] = { "C.....C...C.....", "C..C......C.....", "C.....l.C.....C.", "C...C.....C..C..", "......C.C......." };
+    const int kk = si == 2 && T[T_KEYS] ? 2 : T[T_KEYS]; piano_on = kk == 1; arp_on = kk == 2; arp_way = now_.seed / 11 % 6; arp_oct = 2 + now_.seed / 67 % 2; arp_every = si == 2 ? 2 : 1; if (arp_on) mz_level *= .8f;
+    riff = (si == 0 ? ps : pf)[now_.seed / 7 % 5]; if (piano_on) mz_level *= .55f; os_stop();
     { int16_t *l = PJ.p[T_SYN2]; l[P_LEVEL] = l[P_LEVEL] * 78 / 100; l[P_RESO] = l[P_RESO] * 6 / 10; l[P_FENV] = l[P_FENV] * 3 / 4; l[P_DRIVE] /= 2; if (l[P_ATTACK] < 10) l[P_ATTACK] = 10; mz_soft = 1 - expf(-6.2832f * 2300 / SR); }      /* the lead sits back: quieter, rounder, softer at the start, and less above 2 kHz */
     h = hook(rh[r1], T[T_MOVE], 600); h2 = hook(rh[r2], T[T_MOVE], 600);
-    static const char *const nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, *const sn[3] = { "Jungle", "Rave", "Ambient" }; snprintf(mus_name, sizeof mus_name, "%s in %s minor, %d BPM", sn[si], nn[key], g[G_BPM]);
+    static const char *const nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, *const sn[3] = { "Jungle", "Rave", "Ambient" }; snprintf(mus_name, sizeof mus_name, "%s%s in %s minor, %d BPM", sn[si], piano_on ? " piano" : arp_on ? " arp" : "", nn[key], g[G_BPM]);
     PJ.p[7][P_LEVEL] = 62; PJ.p[7][P_REVERB] = 60;
     for (int p = 0; p < NPAT; p++) PJ.pat[p].len = 2;
     for (int s = 0; s < NSEC; s++) for (int k = 0; k < 4; k++) for (int f = 0; f < 2; f++) { if (f && (k != 3 || s == S_AIR)) continue; const int p = f ? FILLPAT + s : s * 4 + k;
         const int amb = st == MM_AMBIENT; if (s > S_AIR || amb) bass(p, k, amb ? 3 : bk == 0 ? (s >= S_FULL) ^ T[T_BASS] : bk);
-        if (s != S_GROOVE || amb) lead(p, k, s == S_FULL2 ? &h2 : &h, s == S_AIR && !amb ? 2 : hb, amb ? 0 : oct, k % 2 || f);
+        if ((s != S_GROOVE && !(piano_on && (s == S_AIR || s == S_FULL2))) || amb) lead(p, k, s == S_FULL2 ? &h2 : &h, s == S_AIR && !amb ? 2 : hb, amb ? 0 : oct, k % 2 || f);
         if (!amb && s > S_AIR) { drums(p, s, f); if (k == 0 && s > S_GROOVE) note(p, 7, 0, 60, 1, 96, 0); } }
     EV.pat = 0; EV.queued = -1; eng_play(0);
 }
 /* ---------------------------------------------------------------- 4. playing it, on a thread of its own */
+#define OS_LEVEL .27f                                         /* how loud the piano and the arpeggio are */
 #define RING 8192                                             /* about a fifth of a second; we keep it a third full */
 static float ring[RING][2]; static SDL_atomic_t rd, wr, aMode, aScene, aLevel, aHeat, aZap, aDeath, aSx, aSy, aQuit; static SDL_Thread *th; volatile int mus_gaps; volatile float mus_beat, mus_cost;
 static int fill(void) { return SDL_AtomicGet(&wr) - SDL_AtomicGet(&rd); }
@@ -204,7 +229,7 @@ static void next(int sec)                                     /* choose the two 
 }
 static int player(void *u)
 {
-    (void)u; SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); int curst = -1, curlv = -1, lastpos = -1, lastpat = -1, zhold = 0, dead = 0, quick = 0; float fade = 0, b[128]; const double hz = SDL_GetPerformanceFrequency(); double cost = 0; int costn = 0;
+    (void)u; SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); os_init(); mz_extra = os_render; int curst = -1, curlv = -1, lastpos = -1, lastpat = -1, zhold = 0, dead = 0, quick = 0; float fade = 0, b[128]; const double hz = SDL_GetPerformanceFrequency(); double cost = 0; int costn = 0;
     while (!SDL_AtomicGet(&aQuit)) {
         const int mode = SDL_AtomicGet(&aMode); if (mode == MM_ORIGINAL) { if (EV.playing) eng_stop(); curst = -1; SDL_Delay(20); continue; }
         if (fill() > RING / 3) { SDL_Delay(4); continue; }
@@ -220,7 +245,8 @@ static int player(void *u)
         if (squelch >= 0) { static float bars; static unsigned sd; if (sd != now_.seed) { sd = now_.seed; bars = 0; } bars += 64.f / SR * PJ.g[G_BPM] / 240; squelch_move(EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, heat, bars); }
         eng_render(b, 64);
         if (EV.pat != lastpat || (EV.pos == 0 && lastpos > 0)) { lastpat = EV.pat; const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4; mz_cut = cut_[s] * (bare ? .8f : 1); mz_chord(voic[EV.pat >= FILLPAT ? 3 : EV.pat % 4]); }
-        if (EV.pos != lastpos) { lastpos = EV.pos; if (EV.pos % 4 == 0) mus_beat = 1;
+        os_level = OS_LEVEL * (.3f + .7f * mz_band); if (dead > 0) os_stop();
+        if (EV.pos != lastpos) { lastpos = EV.pos; if (dead <= 0) { const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, c = EV.pat >= FILLPAT ? 3 : EV.pat % 4; keys_step(s, c, EV.pos); arp_step(s, c, EV.pos, heat); } if (EV.pos % 4 == 0) mus_beat = 1;
             if (EV.pos == 29) next(style == MM_AMBIENT ? (scene == SC_MENU ? S_AIR + (rand() % 3) * 2 : heat > .5f ? S_FULL : S_TUNE) : heat < .16f ? S_GROOVE : heat < .5f ? S_TUNE : S_FULL); }
         const int changing = st != curst || lv != curlv; const float to = changing ? 0 : scene == SC_WARP ? .5f : 1, how = changing ? (quick ? .0004f : .00014f) : to < fade ? .00003f : .00005f; int w = SDL_AtomicGet(&wr);       /* a level ends: down to half. The next one starts: away in under a second, then the new tune comes up over one and a half */
         for (int i = 0; i < 64; i++) { fade += (to - fade) * how; if (changing && fade < .02f) fade = 0; ring[w & (RING - 1)][0] = b[i * 2] * fade; ring[w & (RING - 1)][1] = b[i * 2 + 1] * fade; w++; } SDL_AtomicSet(&wr, w);

@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.11"
+#define VERSION "0.2.12"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -39,12 +39,12 @@ static int phone;                                            /* 1 = the Android 
 /* ---------------------------------------------------------------- settings */
 enum { O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_MUSIC, O_MVOL, O_SVOL, O_BEND, O_BULLET, O_SHARP, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE, O_RESUME, O_FPS, /* phone only: */ O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, O_PAD, O_PADEDGE, O_HAPT, O_LANES, O_N };
 #define O_PHONE O_AUTO
-static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *haptics[] = { "OFF", "LIGHT", "MEDIUM", "STRONG" }, *steers[] = { "THUMB", "TILT" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT" };
+static const char *onoff[] = { "OFF", "ON" }, *looks[] = { "ORIGINAL", "NEON", "MELT", "TRIPPY", "TEMPEST 3000", "CUSTOM" }, *pics[] = { "WHOLE", "FILL" }, *haptics[] = { "OFF", "LIGHT", "MEDIUM", "STRONG" }, *steers[] = { "THUMB", "TILT" }, *turns[] = { "UPRIGHT", "SIDEWAYS" }, *musics[] = { "ORIGINAL", "JUNGLE + RAVE", "JUNGLE", "RAVE", "AMBIENT", "8-BIT", "GLITCH HOP", "DETROIT", "SYNTHWAVE", "ELECTRO", "PSYTRANCE" };
 #define CUSTOM 5
 static struct opt { const char *key, *name; int v, max; const char **names; } O[O_N] = {
     { "style", "Look", 2, 5, looks }, { "trails", "Trails", 6, 10 }, { "zoom", "Trail zoom", 3, 10 }, { "colour", "Trail colour shift", 3, 10 },
     { "glow", "Glow", 5, 10 }, { "backdrop", "Backdrop", 4, 10 }, { "react", "Shockwaves and flashes", 1, 1, onoff }, { "scanlines", "Scanlines", 0, 5 }, { "soft", "Soft blur", 0, 10 },
-    { "music", "Music", 1, 4, musics }, { "musicvol", "Music volume", 7, 10 }, { "effectsvol", "Effects volume", 7, 10 }, { "bend", "Right stick bends music", 0, 1, onoff }, { "bullet", "Bullet time", 1, 1, onoff },
+    { "music", "Music", 1, 10, musics }, { "musicvol", "Music volume", 7, 10 }, { "effectsvol", "Effects volume", 7, 10 }, { "bend", "Right stick bends music", 0, 1, onoff }, { "bullet", "Bullet time", 1, 1, onoff },
     { "sharp", "Double resolution", 0, 1, onoff }, { "stick", "Stick speed", 6, 10 }, { "curve", "Stick fine control", 5, 10 }, { "reverse", "Reverse stick", 0, 1, onoff },
     { "swap", "Swap A/B and X/Y", 0, 1, onoff }, { "rumble", "Rumble", 1, 1, onoff }, { "resume", "Resume where I left off", 1, 1, onoff }, { "fps", "Show speed", 1, 1, onoff },
     { "autofire", "Autofire", 0, 1, onoff }, { "steer", "Steer with", 0, 1, steers }, { "thumbspeed", "Thumb speed", 5, 10 }, { "picture", "Picture", 1, 1, pics }, { "turn", "Phone held", 0, 1, turns }, { "tiltspeed", "Tilt sensitivity", 5, 10 }, { "tiltdead", "Tilt dead zone", 3, 10 }, { "tiltreverse", "Reverse steering", 0, 1, onoff }, { "flippad", "FlipPad mode", 0, 1, onoff }, { "padedge", "FlipPad edge", 6, 12 }, { "vibration", "Vibration", 2, 3, haptics }, { "lanetick", "Tick on every lane", 1, 1, onoff } };

@@ -11,6 +11,7 @@
  *   orch     strings, brass and a drum over five octaves, all at once
  *   hoover   a crowd of detuned saws with a wavering square wave below; it swoops up into its notes
  *   choir    a buzz shaped by the mouth's three resonances for "aah", four singers, each with a slightly different wobble
+ *   pulse    the thin buzz of an 8-bit console: high for a quarter of the time, low for the rest
  *   siren    a soft square wave whose pitch swings up and down, sent mostly to the echo
  */
 #include <math.h>
@@ -22,9 +23,9 @@
 #define NV 24
 static const struct { short base, gap, zones; float secs, gain, delay, reverb; int loop; } IN[OS_N] = {       /* lowest sample, keys between samples, how many; its length; how loud, and how much goes to the echo and the reverb */
     { 42, 6, 7, 2, 1, .16f, .30f, 0 }, { 42, 6, 7, 2, 1.7f, .42f, .22f, 0 }, { 36, 8, 6, 1.6f, .52f, .10f, .16f, 1 }, { 46, 6, 4, .9f, 1.6f, .24f, .30f, 0 },
-    { 44, 6, 3, 1.8f, 1.35f, .12f, .50f, 0 }, { 34, 8, 6, 2.2f, 1, .22f, .28f, 1 }, { 46, 9, 4, 3.6f, .85f, .15f, .70f, 1 }, { 62, 12, 1, 1, 1, .85f, .35f, 1 } };
+    { 44, 6, 3, 1.8f, 1.35f, .12f, .50f, 0 }, { 34, 8, 6, 2.2f, 1, .22f, .28f, 1 }, { 46, 9, 4, 3.6f, .85f, .15f, .70f, 1 }, { 62, 12, 1, 1, 1, .85f, .35f, 1 }, { 48, 6, 8, 1, 2.2f, .16f, .05f, 1 } };
 static float *volatile smp[OS_N][8]; float os_level = 1; volatile int os_quit;
-static struct voice { const float *s; int len, lp0; float pos, step, amp, l, r, lp, lpk, env, rel, up, ds, rs, bend, bendk, wob, wobd, wobp; int left, on; } vo[NV];
+static struct voice { const float *s; int len, lp0; float pos, step, amp, l, r, lp, lpk, env, rel, up, ds, rs, bend, bendk, wob, wobd, wobp; int left, on; float ar[6], arl, art; int arn, ari; } vo[NV];
 
 static float noise(void) { static unsigned r = 1234; r = r * 1664525u + 1013904223u; return (int)r / 2147483648.f; }
 static float blep(float p, float d) { if (p < d) { p /= d; return p + p - p * p - 1; } if (p > 1 - d) { p = (p - 1) / d; return p * p + p + p + 1; } return 0; }      /* rounds the corner of a saw or square, or it would whistle */
@@ -85,29 +86,36 @@ static void choir(float *o, int n, int note)
     for (int i = 0; i < n; i++) { br += (noise() - br) * .25f; br2 += (br - br2) * .02f; o[i] += (br - br2) * .35f; } crush(o, n, 1.1f, 60, 0, 0);
 }
 static void siren(float *o, int n, int note) { for (int k = 1; k < 8; k += 2) ring(o, n, roundf(hz(note)) * k, 0, 1.f / (k * k * .7f), 1000); crush(o, n, 1.2f, 127, 0, 0); }
+static void pulse(float *o, int n, int note) { const float d = roundf(hz(note)) / OSR; double q = 0; for (int i = 0; i < n; i++) { float e = q + .75f; if (e >= 1) e -= 1; o[i] = roundf(((q < .25 ? .75f : -.25f) + (blep(q, d) - blep(e, d)) * .5f) * 60) / 60; if ((q += d) >= 1) q -= 1; } }
 
 void os_init(void)
 {
-    static void (*const make[OS_N])(float *, int, int) = { piano, arp, organ, stab, orch, hoover, choir, siren };
+    static void (*const make[OS_N])(float *, int, int) = { piano, arp, organ, stab, orch, hoover, choir, siren, pulse };
     for (int k = 0; k < OS_N; k++) for (int z = 0; z < IN[k].zones && !os_quit; z++) { const int n = IN[k].secs * OSR; float *o = calloc(n + 1, sizeof *o); if (!o || smp[k][z]) { free(o); continue; } make[k](o, n, IN[k].base + z * IN[k].gap);
-        if (IN[k].loop && k != OS_SIREN) { const int f = n / 4; for (int i = 0; i < f; i++) { const float w = i / (float)f, a = o[n - f + i], b = o[n / 2 - f + i]; o[n - f + i] = a * sqrtf(1 - w) + b * sqrtf(w); } } o[n] = IN[k].loop ? o[k == OS_SIREN ? 0 : n / 2] : 0; smp[k][z] = o; }      /* to go round: the end melts into the middle, where it starts again */
+        if (IN[k].loop && k < OS_SIREN) { const int f = n / 4; for (int i = 0; i < f; i++) { const float w = i / (float)f, a = o[n - f + i], b = o[n / 2 - f + i]; o[n - f + i] = a * sqrtf(1 - w) + b * sqrtf(w); } } o[n] = IN[k].loop ? o[k >= OS_SIREN ? 0 : n / 2] : 0; smp[k][z] = o; }      /* to go round: the end melts into the middle, where it starts again */
 }
-void os_note(int inst, int note, float vel, float pan, float secs)
+static struct voice *start(int inst, int note, float vel, float pan, float secs)
 {
-    int z = (note - IN[inst].base + IN[inst].gap / 2) / IN[inst].gap; if (z < 0 || note < IN[inst].base) z = 0; if (z >= IN[inst].zones) z = IN[inst].zones - 1; const float *s = smp[inst][z]; if (!s) return;
+    int z = (note - IN[inst].base + IN[inst].gap / 2) / IN[inst].gap; if (z < 0 || note < IN[inst].base) z = 0; if (z >= IN[inst].zones) z = IN[inst].zones - 1; const float *s = smp[inst][z]; if (!s) return 0;
     struct voice *v = &vo[0]; for (int i = 0; i < NV; i++) { if (!vo[i].on) { v = &vo[i]; break; } if (vo[i].env * vo[i].amp < v->env * v->amp) v = &vo[i]; }
-    const int n = IN[inst].secs * OSR; *v = (struct voice){ .s = s, .len = n, .lp0 = IN[inst].loop ? (inst == OS_SIREN ? 0 : n / 2) : -1, .step = powf(2, (note - IN[inst].base - z * IN[inst].gap) / 12.f) * OSR / SR, .amp = (.06f + .94f * vel * vel) * IN[inst].gain, .l = pan > 0 ? 1 - pan : 1, .r = pan < 0 ? 1 + pan : 1,
+    const int n = IN[inst].secs * OSR; *v = (struct voice){ .s = s, .len = n, .lp0 = IN[inst].loop ? (inst >= OS_SIREN ? 0 : n / 2) : -1, .step = powf(2, (note - IN[inst].base - z * IN[inst].gap) / 12.f) * OSR / SR, .amp = (.06f + .94f * vel * vel) * IN[inst].gain, .l = pan > 0 ? 1 - pan : 1, .r = pan < 0 ? 1 + pan : 1,
         .lpk = .16f + .34f * vel, .env = 1, .rel = .9992f, .up = 1, .left = secs * SR, .on = 1, .ds = IN[inst].delay, .rs = IN[inst].reverb, .bend = 1, .bendk = .001f };
     if (inst == OS_ARP) { v->lpk = .05f + .32f * vel; v->amp = (.35f + .5f * vel) * IN[inst].gain; }
     if (inst == OS_HOOVER) { v->bend = secs > .25f ? .70f : .84f; v->bendk = secs > .25f ? .00035f : .0009f; v->lpk = .10f + .22f * vel; v->rel = .9990f; }          /* swoops up from a fifth or so below */
     if (inst == OS_CHOIR) { v->env = .001f; v->up = .00005f; v->rel = .99994f; v->lpk = .35f; } if (inst == OS_ORCH) v->lpk = .5f;
-    if (inst == OS_SIREN) { v->wob = 1.6f; v->wobd = .26f; v->env = .001f; v->up = .00015f; v->rel = .9996f; v->lpk = .13f; }
+    if (inst == OS_SIREN) { v->wob = 1.6f; v->wobd = .26f; v->env = .001f; v->up = .00015f; v->rel = .9996f; v->lpk = .13f; } if (inst == OS_PULSE) { v->lpk = .42f; v->rel = .9975f; } return v;
+}
+void os_note(int inst, int note, float vel, float pan, float secs) { start(inst, note, vel, pan, secs); }
+void os_arp(const int *note, int n, float vel, float pan, float secs, float each)
+{
+    struct voice *v = start(OS_PULSE, note[n / 2], vel, pan, secs); if (!v) return; v->arn = n > 6 ? 6 : n; v->arl = each * SR; for (int i = 0; i < v->arn; i++) v->ar[i] = powf(2, (note[i] - note[n / 2]) / 12.f); v->bend = v->ar[0]; v->bendk = 0;
 }
 void os_stop(void) { for (int i = 0; i < NV; i++) if (vo[i].on && vo[i].left > 0) { vo[i].left = 0; vo[i].rel = .9992f; } }
 void os_render(float *L, float *R, float *delay, float *reverb, int n)
 {
     static float lev; for (int k = 0; k < NV; k++) { struct voice *v = &vo[k]; if (!v->on) continue; float lv = lev;
         if (v->wob) { v->wobp += v->wob * n / SR; v->bend = powf(2, sinf(v->wobp * 6.2832f) * v->wobd * 1.6f); }
+        if (v->arn) { v->art += n; if (v->art >= v->arl) { v->art -= v->arl; v->ari = (v->ari + 1) % v->arn; v->bend = v->ar[v->ari]; } }
         for (int i = 0; i < n; i++) { int p = (int)v->pos; if (p >= v->len) { if (v->lp0 < 0) { v->on = 0; break; } v->pos -= v->len - v->lp0; p = (int)v->pos; } lv += (os_level - lv) * .002f;
             const float f = v->pos - p, x = f < .5f ? v->s[p] : v->s[p] + (v->s[p + 1] - v->s[p]) * (f * 2 - 1);      /* half holding each reading, half gliding: some of the grit, not all of it */
             v->lp += (x - v->lp) * v->lpk; if (v->left-- <= 0) { if ((v->env *= v->rel) < .003f) { v->on = 0; break; } } else if (v->env < 1) { v->env += v->up; if (v->env > 1) v->env = 1; }

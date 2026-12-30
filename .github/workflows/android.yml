@@ -4,7 +4,7 @@ name: Android
 on:
   workflow_dispatch:
   push:
-    branches: [ main, android ]
+    branches: [ main, android, 'test/**' ]      # test/...: builds and tries it, but publishes nothing
     paths: [ 'src/**', 'android/**', 'patches/**', 'music/**', '.github/workflows/android.yml' ]
 permissions:
   contents: write
@@ -64,6 +64,7 @@ jobs:
           gh release view "v$V" > /dev/null 2>&1 && { echo "v$V is out already"; exit 0; }
           gh release create "v$V" download/X3-Wrapper-R36S.zip --latest --target "$GITHUB_SHA" --title "X3 Wrapper $V for the R36S" --notes-file docs/release-notes.md
       - name: Put it on the Releases page
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/android'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

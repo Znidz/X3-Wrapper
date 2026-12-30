@@ -1,7 +1,8 @@
 #!/bin/bash
 # Tries the app in the emulator, first the x86 libraries, then the ARM ones (Android translates them): starts it, picks our own test disc
 # through Android's file picker, lets it run, leaves and comes back. Fails if the app is not running at the end.
-mkdir -p shots; P=com.znidz.x3wrapper; BAD=0; pip3 install -q --break-system-packages pillow 2>/dev/null
+mkdir -p shots; P=com.znidz.x3wrapper; BAD=0; ADB=$(command -v adb); adb() { timeout -k 5 ${T:-90} "$ADB" "$@"; }                              # nothing may take for ever
+ pip3 install -q --break-system-packages pillow 2>/dev/null
 snap() { adb exec-out screencap -p > "shots/$A-$1.png"; }
 tap_text() { for t in 1 2 3; do adb shell uiautomator dump /sdcard/u.xml > /dev/null 2>&1; adb shell cat /sdcard/u.xml > /tmp/u.xml; B=$(python3 - "$1" <<'PY'
 import re,sys
@@ -14,7 +15,11 @@ python3 tools/testdisc.py /tmp/testdisc; (cd /tmp && zip -q testdisc.zip testdis
 adb shell settings put secure immersive_mode_confirmations confirmed
 for A in x86_64 arm64-v8a; do
   adb uninstall $P > /dev/null 2>&1; adb install --abi $A build/X3-Wrapper.apk || { echo "$A does not install"; BAD=1; continue; }
-  adb logcat -c; adb shell am start -W -n $P/.X3Activity | grep -E "Status|TotalTime"; sleep 9; snap 1; SZ=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${SZ%x*}; H=${SZ#*x}
+  T=20 adb logcat -c || echo "$A: clearing the log got stuck"
+  for t in 1 2 3; do T=40 adb shell am start -W -n $P/.X3Activity > /tmp/start.txt 2>&1; R=$?; grep -E "Status|TotalTime" /tmp/start.txt && break                      # now and then the emulator hangs here
+    echo "$A: the start got stuck ($R), try $t"; T=20 adb shell "pidof $P; dumpsys activity activities | grep -E 'mResumed|topResumed|mCurrentFocus' | head -5" | cut -c1-200; T=20 adb logcat -d -t 400 | grep -E "x3wrapper|SDL|X3|ANR|Watchdog|FATAL" | tail -25 | cut -c1-200
+    T=20 adb shell am force-stop $P; T=60 adb reconnect > /dev/null 2>&1; sleep 5; done
+  sleep 9; snap 1; SZ=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1); W=${SZ%x*}; H=${SZ#*x}
   adb shell input tap $((W/2)) $((H*60/100)); sleep 5; tap_text testdisc.zip || { tap_text "Show roots"; sleep 2; tap_text Downloads; sleep 2; tap_text testdisc.zip; }; snap 2; sleep 9; snap 3
   if ! adb shell run-as $P ls files/game 2>/dev/null | grep -q testdisc; then echo "$A: the picker did not play along; putting the test disc in by hand"; adb shell am force-stop $P; for f in bin cue; do adb push /tmp/testdisc.$f /data/local/tmp/ > /dev/null; adb shell "chmod 644 /data/local/tmp/testdisc.$f; run-as $P mkdir -p files/game; run-as $P cp /data/local/tmp/testdisc.$f files/game/"; done; adb shell am start -W -n $P/.X3Activity > /dev/null; sleep 9; fi
   sleep 14; snap 3b                                                                                                                         # past the 15 seconds in which it looks for the game's menu

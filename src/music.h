@@ -1,7 +1,7 @@
 /* The live soundtrack. main.c says what is happening in the game; a thread of its own composes and plays. */
 #ifndef MUSIC_H
 #define MUSIC_H
-enum { MM_ORIGINAL, MM_MIX, MM_JUNGLE, MM_RAVE, MM_AMBIENT, MM_CHIP, MM_GLITCH, MM_DETROIT, MM_SYNTH, MM_ELECTRO, MM_PSY };           /* the Music setting */
+enum { MM_ORIGINAL, MM_MIX, MM_JUNGLE, MM_RAVE, MM_AMBIENT, MM_CHIP, MM_GLITCH, MM_DETROIT, MM_SYNTH, MM_ELECTRO, MM_PSY, MM_RADIO };           /* the Music setting */
 enum { SC_MENU, SC_WARP, SC_PLAY };                                     /* menus; between levels; playing */
 int  mus_start(const char *folder);                                     /* where "kits" is; 0 = files missing */
 void mus_stop(void);

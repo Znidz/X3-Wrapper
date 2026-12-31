@@ -5,7 +5,7 @@
  *   2. hook()    writes 600 one-bar tunes at random, marks each by some rules of thumb, and keeps the best.
  *   3. build()   lays drums, bass, chords and hook out in sections, from bare to full.
  *   4. next()    chooses the next two bars while playing, by how heated the game is.
- * Nine styles share all this: jungle, rave, ambient, 8-bit, glitch hop, Detroit techno, synthwave, electro and psytrance. They differ in their drums, bass, sounds, rhythms and tempo.
+ * Ten styles share all this: jungle, rave, ambient, 8-bit, glitch hop, Detroit techno, synthwave, electro, psytrance and radiophonic. They differ in their drums, bass, sounds, rhythms and tempo.
  *
  * How it learns: every tune is described by a few traits (see T_ below). GOOD adds a point to each trait the tune has, BAD takes one
  * away. Traits with more points are picked more often in new tunes, but nothing is ever ruled out. It is all in save/music.txt. */
@@ -24,7 +24,7 @@ static int R(int a, int b) { return a + rand() % (b - a + 1); }
 static void nolock(int on) { (void)on; }                      /* only our thread touches the engine */
 
 /* ---------------------------------------------------------------- samples: read once, copied when a tune needs them */
-static Sample kit909[NDRUM], kitCR[NDRUM], kitCH[NDRUM], kit808[NDRUM], kitGATE[NDRUM], kitPSY[NDRUM], brk[8]; static char base[300];
+static Sample kit909[NDRUM], kitCR[NDRUM], kitCH[NDRUM], kit808[NDRUM], kitGATE[NDRUM], kitPSY[NDRUM], kitTAPE[NDRUM], brk[8]; static char base[300];
 static const char *const BR[8] = { "ROLLER", "SHUFFLER", "CHOPPER", "STEAMER", "TUMBLE", "GHOSTS", "TAMBO", "HALF STEP" };
 static Sample dup(const Sample *s) { Sample t = *s; if (!s->d) return t; const size_t n = sizeof(float) * (s->frames + 4) * s->ch; t.d = malloc(n); if (t.d) memcpy(t.d, s->d, sizeof(float) * (s->frames + 2) * s->ch), memset(t.d + (s->frames + 2) * s->ch, 0, sizeof(float) * 2 * s->ch); return t; }
 /* The drums of an 8-bit console, worked out here: a triangle that falls in pitch, and noise from a shift register clocked slowly, all in 16 steps of loudness. */
@@ -60,22 +60,38 @@ static void more_kits(void)
         P[NDRUM] = { { .19f, 48, 480, 75, 1, 10, .10f, 260, .3f }, { .16f, 200, 90, 60, .5f, 30, .7f, 28, .3f }, { .22f, 1, 0, 1, 0, 1, 1, 22, .4f }, { .06f, 1250, 500, 70, .6f, 60, .1f, 90, 0 }, { .04f, 1, 0, 1, 0, 1, 1, 95, 0 }, { .13f, 1, 0, 1, 0, 1, 1, 24, 0 }, { .24f, 130, 180, 22, 1, 14, .05f, 50, .5f }, { 1.2f, 1, 0, 1, 0, 1, 1, 3.6f, .1f } };
     make_kit(kit808, E, 1); make_kit(kitGATE, G, 0); make_kit(kitPSY, P, 0);
 }
+/* Percussion the way the tape studios of the 1960s made it: things struck and recorded, then played at other speeds or backwards. The metal ones ring at C, so that they can be tuned. */
+static void tape_kit(void)
+{
+    enum { THUMP, SNAP, SWELL, WOOD, SHAKE, TWANG, METAL, WASH }; static const float len[NDRUM] = { .34f, .14f, .62f, .12f, .09f, .55f, 1.3f, 2.4f }, lamp[7] = { 1, 1.51f, 2.0f, 2.74f, 3.76f, 4.7f, 6.1f };
+    for (int k = 0; k < NDRUM; k++) { const int n = len[k] * SR; float *d = calloc(n + 4, sizeof *d), pk = 1e-6f, l1 = 0, l2 = 0, ph = 0; if (!d) continue; unsigned g = 991 + k;
+        for (int i = 0; i < n; i++) { const float t = (float)i / SR, back = len[k] - t; g = g * 1664525u + 1013904223u; const float w = (int)g / 2147483648.f; l1 += (w - l1) * .30f; l2 += (w - l2) * .05f; const float band = l1 - l2; float x = 0;
+            if (k == THUMP) { ph += (58 + 70 * expf(-t * 40)) / SR; x = sinf(ph * 6.2832f) * expf(-t * 11) + band * .3f * expf(-t * 120); }
+            else if (k == SNAP) x = band * expf(-t * 34) + sinf(t * 6.2832f * 330) * .25f * expf(-t * 50);
+            else if (k == WOOD) x = (sinf(t * 6.2832f * 1046.5f) + .5f * sinf(t * 6.2832f * 2730)) * expf(-t * 48);
+            else if (k == SHAKE) x = (w - l1) * sinf(3.1416f * t / len[k]);
+            else if (k == TWANG) { ph += (261.6f + 26 * expf(-t * 9)) / SR; const float q = ph - (int)ph; x = (2 * q - 1) * expf(-t * 7) + .4f * sinf(ph * 6.2832f * 3) * expf(-t * 12); l1 += 0; }
+            else { const float T = k == SWELL ? back : t, f = k == WASH ? 261.6f : 523.25f, slow = k == WASH ? 1.5f : k == SWELL ? 5 : 3.2f; for (int j = 0; j < 7; j++) x += sinf(T * 6.2832f * f * lamp[j]) * expf(-T * slow * (1 + j * .45f)) / (1 + j * .35f); x += band * (k == SWELL ? .9f : .25f) * expf(-T * slow * 1.6f); }
+            d[i] = x * (i < 60 ? i / 60.f : 1) * (i > n - 300 ? (n - i) / 300.f : 1); if (fabsf(d[i]) > pk) pk = fabsf(d[i]); }
+        for (int i = 0; i < n; i++) d[i] *= .85f / pk; kitTAPE[k] = (Sample){ .d = d, .frames = n + 2, .ch = 1, .rate = 1, .beats = 4 }; }
+}
 static int cache(void)
 {
     char p[400]; int ok; snprintf(p, sizeof p, "%s/kits/909", base); ok = load_kit(p) > 5; for (int i = 0; i < NDRUM; i++) kit909[i] = dup(eng_sample(i));
     snprintf(p, sizeof p, "%s/kits/CR-78", base); ok &= load_kit(p) > 3; for (int i = 0; i < NDRUM; i++) kitCR[i] = dup(eng_sample(i));
     for (int i = 0; i < 8; i++) { snprintf(p, sizeof p, "%s/kits/JUNGLE BREAKS/%s 165 BPM.wav", base, BR[i]); ok &= load_sample(0, p); brk[i] = dup(eng_sample(0)); }
-    chip_kit(); more_kits(); return ok;
+    chip_kit(); more_kits(); tape_kit(); return ok;
 }
 static void use_kit(const Sample *k) { for (int i = 0; i < NDRUM; i++) eng_set_sample(i, dup(&k[i])); }
 static void use_break(int t, int b, int level) { eng_set_sample(t, dup(&brk[b])); PJ.p[t][P_BRK] = 1; PJ.p[t][P_LEVEL] = level; PJ.p[t][P_REVERB] = 10; PJ.p[t][P_FIT] = 1; }
 
 /* ---------------------------------------------------------------- what you like */
 enum { T_CHORDS, T_LEAD, T_BREAK, T_TOPS, T_TEMPO, T_RHYTHM, T_KEY, T_MOVE, T_BASS, T_SQUELCH, T_KEYS, T_WHO, T_LOW, T_ROLL, T_FEEL, T_JAZZ, NTRAIT };      /* new ones go last, with 0 for how it was before: tunes already marked good then stay as they are */
-#define NST 9                                                 /* styles: jungle, rave, ambient, 8-bit, glitch hop, Detroit, synthwave, electro, psytrance. New ones go last: save/music.txt knows them by number */
+#define NST 10                                                /* styles: jungle, rave, ambient, 8-bit, glitch hop, Detroit, synthwave, electro, psytrance, radiophonic. New ones go last: save/music.txt knows them by number */
 static const int nval[NST][NTRAIT] = { { 6, 8, 8, 8, 8, 5, 7, 3, 2, 1, 5, 2, 2, 3, 3, 3 }, { 6, 8, 1, 8, 8, 4, 7, 3, 2, 4, 5, 2, 1, 3, 3, 3 }, { 6, 8, 1, 1, 8, 3, 7, 3, 1, 1, 3, 1, 1, 3, 3, 3 },
     { 6, 8, 5, 3, 8, 5, 7, 3, 3, 1, 4, 1, 1, 3, 2, 2 }, { 6, 8, 5, 8, 8, 5, 7, 3, 4, 3, 5, 1, 1, 3, 3, 3 },
-    { 6, 8, 4, 3, 8, 5, 7, 3, 3, 1, 5, 1, 1, 3, 3, 3 }, { 6, 8, 4, 3, 8, 5, 7, 3, 3, 1, 1, 1, 1, 3, 2, 2 }, { 6, 8, 5, 3, 8, 5, 7, 3, 3, 2, 4, 1, 1, 3, 2, 2 }, { 6, 8, 3, 3, 8, 5, 7, 3, 4, 1, 3, 1, 1, 3, 2, 1 } };          /* how many choices each trait has */
+    { 6, 8, 4, 3, 8, 5, 7, 3, 3, 1, 5, 1, 1, 3, 3, 3 }, { 6, 8, 4, 3, 8, 5, 7, 3, 3, 1, 1, 1, 1, 3, 2, 2 }, { 6, 8, 5, 3, 8, 5, 7, 3, 3, 2, 4, 1, 1, 3, 2, 2 }, { 6, 8, 3, 3, 8, 5, 7, 3, 4, 1, 3, 1, 1, 3, 2, 1 },
+    { 6, 8, 4, 3, 8, 5, 7, 3, 3, 1, 3, 1, 1, 2, 2, 2 } };          /* how many choices each trait has */
 #define NLV 101
 typedef struct { signed char t[NTRAIT]; unsigned seed; } Recipe;
 static float like[NST][NTRAIT][8]; static Recipe kept[NST][NLV]; static unsigned char keep[NST][NLV], variant[NST][NLV]; static Recipe now_; static int now_i, now_l;
@@ -170,7 +186,7 @@ static int broot(int c) { int n = 24 + key + deg(ch[c]); while (n < 29) n += 12;
 static const struct { const char *name; signed char pre, cut, dec; unsigned char lev; } LD[] = { { "pluck", 5, 75, 63, 90 }, { "bell", 9, -1, -1, 67 }, { "SID lead", 11, -1, -1, 52 }, { "SID arp", 12, -1, -1, 57 }, { "SID hollow", 15, -1, -1, 56 }, { "soft lead", 7, 70, -1, 81 }, { "SID sync", 13, -1, 60, 82 }, { "synth", 4, 76, 60, 116 }, { "303", 17, 56, -1, 80 }, { "SID ring", 14, -1, -1, 74 }, { "bleep", 20, -1, -1, 100 }, { "square", 11, -1, -1, 52 }, { "thin pulse", 11, -1, -1, 60 } };
 enum { LD_SQUARE = 11, LD_THIN };
 static const unsigned char LSET[NST][8] = { { 0, 1, 2, 3, 4, 5, 6, 10 }, { 7, 0, 6, 2, 3, 8, 5, 4 }, { 1, 0, 4, 5, 9, 2, 3, 10 }, { 11, 12, 2, 4, 6, 3, 9, 10 }, { 7, 0, 10, 6, 5, 8, 1, 4 },
-    { 7, 0, 1, 5, 10, 4, 6, 8 }, { 5, 7, 2, 0, 1, 4, 6, 11 }, { 10, 6, 9, 7, 12, 0, 3, 4 }, { 8, 3, 6, 10, 7, 0, 9, 2 } };      /* in the order of nval. The first few are in their old places, for tunes marked good before */
+    { 7, 0, 1, 5, 10, 4, 6, 8 }, { 5, 7, 2, 0, 1, 4, 6, 11 }, { 10, 6, 9, 7, 12, 0, 3, 4 }, { 8, 3, 6, 10, 7, 0, 9, 2 }, { 7, 5, 0, 1, 4, 9, 2, 6 } };      /* in the order of nval. The first few are in their old places, for tunes marked good before */
 static int lead_a, lead_b, lead_now, roll; static float lead_gain = 1;
 static void lead_set(int k)                                    /* the lead sits back: rounder and softer at the start than the preset, and less above 2 kHz */
 {
@@ -246,9 +262,28 @@ static void chip_step(int sec, int c, int pos)
     if (chip_way == 2 && q % 4 != 1) chip_chord(c, q % 4 ? v * .85f : v * 1.1f, q % 8 < 4 ? -.25f : .25f, st * .8f, 1);
     if (chip_way == 3) { static const signed char w[8] = { 0, 1, 2, 3, 2, 1, 3, 2 }; const int n = voic[c][w[pos % 8]] + (pos % 16 > 7 ? 12 : 0), e = voic[c][w[(pos + 5) % 8]] + ((pos + 13) % 16 > 7 ? 12 : 0); os_note(OS_PULSE, n + 12, v, -.5f, st * .8f); if (pos % 2) os_note(OS_PULSE, e + 12, v * .45f, .7f, st * .7f); }
 }
+/* Radiophonic: three kinds of early electronic music in one, and the game's pace decides which is in front.
+   Quiet: a new age cassette, with a harp, a choir and the sea. Next: a tape studio, with tuned metal, sounds played backwards and a galloping bass.
+   Then baroque counterpoint on a modular synth: a steady stream of notes under the tune, and a second voice that answers it. In the thick of it, all at once. */
+static int fig, gliss;                                        /* which figure the synth plays, which way the harp runs */
+static void radio_step(int sec, int p, int c, int pos)
+{
+    if (style != MM_RADIO) return; const float st = 15.f / PJ.g[G_BPM]; const int q = pos % 16;
+    if (sec == S_AIR || sec >= S_FULL) {                      /* the harp: a run over the chord's notes, then a few left hanging */
+        const int up = (c + gliss) % 2 == 0, k = up ? pos : 7 - pos; const float v = sec == S_AIR ? .62f : .46f;
+        if (pos < 8) os_note(OS_HARP, voic[c][k % 4] + 12 * (k / 4) + (voic[c][0] < 56 ? 12 : 0), v * (.7f + .04f * pos), pos * .12f - .4f, st * 14);
+        else if (sec == S_AIR && (pos == 14 || pos == 20 || pos == 26)) os_note(OS_HARP, voic[c][(pos / 2 + c) % 4] + 12, v * .8f, pos == 20 ? -.4f : .4f, st * 12); }
+    if (pos == 0 && (sec == S_AIR || sec == S_FULL2 || choir_on)) choir_chord(c, sec == S_AIR ? .55f : .36f, st * 30);
+    if (sec >= S_TUNE) {
+        static const signed char F[3][16] = { { 0, 2, 1, 2, 3, 2, 1, 2, 0, 2, 1, 2, 3, 2, 1, 2 }, { 0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1, 2, 1 }, { 3, 2, 3, 1, 3, 2, 3, 0, 3, 2, 3, 1, 3, 2, 4, 2 } };
+        const int k = F[fig][q]; os_note(OS_MOOG, voic[c][k % 4] + 12 * (k / 4), q % 4 ? .40f : .54f, -.4f, st * .75f);
+        const Step *l = PJ.pat[p].s[T_SYN2]; if (sec >= S_FULL && pos >= 8 && l[pos - 8].on && !l[pos].on) { int n = scale_snap(scale_snap(l[pos - 8].note - 1, -1) - 1, -1); if (!in_chord(n - 48 - key, c)) n = scale_snap(n - 1, -1); os_note(OS_MOOG, n, .72f, .45f, st * l[pos - 8].len * .85f); } }      /* the answer comes half a bar later, a third or so lower */
+    if ((sec == S_GROOVE || sec >= S_FULL) && pos == 18 && R(0, 2) == 0) os_note(OS_SIREN, 58 + (key + deg(ch[c])) % 12, .34f, R(0, 1) ? .6f : -.6f, st * 7);      /* an oscillator swept by hand */
+}
 /* What marks the big moments: an orchestra hit, or on the console a burst of notes shooting upwards */
 static void big_hit(int semis, float v, float secs)
 {
+    if (style == MM_RADIO) { for (int i = 0; i < 8; i++) os_note(i % 2 ? OS_HARP : OS_MOOG, 48 + key + semis + (int[]){ 0, 7, 12, 15, 19, 24, 27, 31 }[i], v * .75f, i * .2f - .7f, secs); eng_trigger(7, 60 + (key + semis) % 12, 110, 2); return; }
     if (style != MM_CHIP) { os_note(OS_ORCH, 48 + key + semis, v, 0, secs); return; }
     const int r = 48 + key + semis; os_arp((int[]){ r, r + 7, r + 12, r + 15, r + 19, r + 24 }, 6, v * .62f, 0, secs * .45f, .03f);
 }
@@ -287,6 +322,8 @@ static void bass(int p, int c, int kind)
             "0:1:0 2:1:0 3:1:12 6:1:0 8:1:12 10:1:0 11:1:0 14:1:12 16:1:0 18:1:0 19:1:12 22:1:0 24:1:7 26:1:12 28:1:0 30:1:9", "0:2:0 3:1:0 6:1:12 7:1:0 10:2:0 16:2:0 19:1:0 22:1:12 23:1:0 26:1:7 28:2:9", "0:1:0 1:1:0 4:1:12 6:1:0 9:1:0 12:1:12 14:1:0 16:1:0 17:1:0 20:1:12 22:1:0 25:1:0 28:1:7 30:1:9" };
         const char *w = W[kind - 7]; int at, len, up, u; while (sscanf(w, " %d:%d:%d%n", &at, &len, &up, &u) == 3) { w += u; note(p, T_SYN1, at, up == 9 ? ap : up == 7 ? f : r + up, len, at % 8 ? 98 : 114, up == 9 || (up == 12 && at % 16 > 8)); } }
     else if (kind < 20) for (int i = 0; i < 32; i += kind == 17 ? 2 : 1) note(p, T_SYN1, i, (i > 27 ? ap : r) + (kind == 18 ? (i % 4 == 2) * 12 : kind == 19 ? (i % 8 > 5) * 12 : 0), 1, i % 4 ? 88 : 112, 0);      /* synthwave: never stops running */
+    else if (kind == 24 || kind == 25) for (int i = 0; i < 32; i++) { const int q = i % 8, last = i > 27; if (kind == 24 ? q % 4 != 1 : (q == 0 || q == 3 || q == 6 || q == 7)) note(p, T_SYN1, i, last ? ap : r + (q > 5 ? 12 : 0), 1, q % 4 ? 90 : 114, q == 6); }      /* radiophonic: galloping, and swooping up the octave */
+    else if (kind == 26) { int w = r; for (int i = 0; i < 32; i += 2) { note(p, T_SYN1, i, w, 2, i % 8 ? 92 : 110, 0); if (i == 28) w = ap; else if (i % 8 == 6) w = (int[]){ f, r + 12, f, r }[i / 8]; else w = scale_snap(w + (i / 8 % 2 ? -1 : 1), i / 8 % 2 ? -1 : 1); } }      /* a walking bass, step by step, as in a baroque piece */
     else if (kind < 24) { const int k = kind - 20, r0 = broot(0), n0 = c == 3 ? r : r0; for (int i = 0; i < 32; i++) if (i % 4 && !(k == 1 && i % 8 == 1) && !(k == 3 && i % 4 == 1)) note(p, T_SYN1, i, i > 29 ? ap : n0 + (k == 2 && i % 16 == 15 ? 12 : k == 3 && i % 8 == 7 ? 12 : 0), 1, i % 4 == 2 ? 112 : 98, 0); }      /* psytrance: the kick, then the bass on the three steps between. It stays on one note for three chords of the four */
 }
 static void drums(int p, int sec, int fill)                   /* rolled again each time a section comes round, so the beat keeps changing */
@@ -304,7 +341,7 @@ static void drums(int p, int sec, int fill)                   /* rolled again ea
         static const char *const K[5] = { "X.......X.......X.......X.......", "X...X...X...X...X...X...X...X...", "X.....x.X.......X.....x.X...x...", "X..x..x...x.....X..x..x...x.....", "X.x.....X.x.....X.x.....X.x..x.." }, *const H[3] = { "x.o.x.o.x.o.x.o.x.o.x.o.x.o.x.o.", "xooxxooxxooxxooxxooxxooxxooxxoox", "..x...x...x...x...x...x...x...x." };
         row(p, 0, K[now_.t[T_BREAK]]); row(p, 1, thin ? none : fill ? "....X.......X.......X...x.x.X2X4" : R(0, 2) ? "....X.......X.......X.......X..." : "....X.......X..o....X..o....X.o."); row(p, 4, H[now_.t[T_TOPS]]); row(p, 5, sec >= S_FULL ? "..............x...............x." : none);
         row(p, 6, fill ? (R(0, 1) ? "................x.x.x..........." : "........................x.x.....") : none); if (fill && sec >= S_FULL) PJ.pat[p].gl[L_RETRIG][14] = 2; }
-    if (style >= MM_DETROIT) for (int i = 0; i < 32; i++) step_default(T_NOISE, &PJ.pat[p].s[T_NOISE][i]);
+    if (style >= MM_DETROIT && style != MM_RADIO) for (int i = 0; i < 32; i++) step_default(T_NOISE, &PJ.pat[p].s[T_NOISE][i]);
     if (style == MM_DETROIT) {
         static const char *const H[3] = { "o.x.o.xoo.x.o.xoo.x.o.xoo.x.oxxo", "xoxoxoxoxoxoxoxoxoxoxoxoxoxoxoxo", "..xo..xo..xo..xo..xo..xo..xo..xo" }, *const P[4] = { "...o..x....x..o....o..x....x..o.", "..x..x..x..x..x...x..x..x..x..x.", "x..o..x..o..x..ox..o..x..o..x..o", ".......x..x............x..x..x.." };
         row(p, 0, fill && R(0, 1) ? "X...X...X...X...X...X...X......." : "X...X...X...X...X...X...X...X..."); row(p, 2, thin ? none : "....X.......X.......X.......X..."); row(p, 4, H[now_.t[T_TOPS]]); row(p, 5, sec >= S_TUNE ? "..x...x...x...x...x...x...x...x." : none);
@@ -322,6 +359,11 @@ static void drums(int p, int sec, int fill)                   /* rolled again ea
         static const char *const H[3] = { "..x...x...x...x...x...x...x...x.", "..xo..xo..xo..xo..xo..xo..xo..xo", ".oxo.oxo.oxo.oxo.oxo.oxo.oxo.oxo" }, *const P[3] = { "...x..x...x..x.....x..x...x..x..", ".......x...x...........x...x..x.", "......x.......x.......x.....x.x." };
         row(p, 0, fill ? "X...X...X...X...X...X...X......." : "X...X...X...X...X...X...X...X..."); row(p, 5, thin ? none : "..x...x...x...x...x...x...x...x."); row(p, 4, H[now_.t[T_TOPS]]); row(p, 2, sec < S_TUNE ? none : fill ? "....x.......x.......x...x.x.xx22" : "....x.......x.......x.......x..."); row(p, 3, sec >= S_FULL ? P[now_.t[T_BREAK]] : none); row(p, 6, fill && R(0, 1) ? "........................x.x.xx.." : none);
         if (fill) { note(p, T_NOISE, 16, 60, 15, 90, 0); if (sec >= S_FULL) PJ.pat[p].gl[L_RETRIG][14] = 2; } }                                        /* a rush of noise into the next round */
+    if (style == MM_RADIO) {
+        static const char *const K[4] = { "X.......x.......X.......x.......", "X.....x...x.....X.....x...x.....", "X.........x.....X.....x.........", "X...x...X...x...X...x...X...x..." }, *const W[3] = { "..o..x.o..o..x....o..x.o..x.o.x.", "x..o..x..o..x...x..o..x..o..x.o.", "....x.o.....x..o....x.o...x.x..o" }, *const M[4] = { "...x..x.......x....x......x..x..", "......x..x..........x..x......x.", "x.....x.....x.....x.....x.....x.", "...x...x...x...x...x...x...x...x" };
+        row(p, 0, sec >= S_FULL && now_.t[T_BREAK] != 3 ? "X...x...X...x...X...x...X...x..." : K[now_.t[T_BREAK]]); row(p, 3, W[now_.t[T_TOPS]]); row(p, 4, thin ? none : "o.x.o.x.o.x.o.x.o.x.o.x.o.x.o.x."); row(p, 1, sec >= S_FULL ? "....x.......x.......x.......x..." : none); row(p, 5, sec == S_TUNE || thin ? none : "..............x............x....");
+        row(p, 6, sec == S_TUNE ? none : M[(now_.t[T_BREAK] + pass) % 4]); int c = p >= FILLPAT ? 3 : p % 4, k = R(0, 3); for (int i = 0; i < 32; i++) { Step *q = &PJ.pat[p].s[6][i], *t = &PJ.pat[p].s[5][i]; if (q->on) { int n = voic[c][k++ % 4]; while (n > 71) n -= 12; q->note = n; } if (t->on) { int n = voic[c][k % 4]; while (n > 66) n -= 12; t->note = n; } }      /* the metal plays the chord's notes */
+        row(p, 2, fill || c == 1 ? "...........................X...." : none); }
     if (style == MM_GLITCH) {
         static const char *const K[5] = { "X.....x...x.....X..x......x.....", "X..x......x.....X.....x..x......", "X.......x.x....xX.x.......x.....", "X..x..x.........X..x......x..x..", "X.........x..x..X.....x...x....." }, *const S[4] = { "....X.......X.......X.......X...", "....X..o....X.......X..o.o..X...", "....X.......X..o....X.......X.oo", "....X....o..X.......X....o..X..2" };
         row(p, 0, K[now_.t[T_BREAK]]); row(p, 2, thin ? none : fill ? "....X.......X.......X...x..xX3X4" : S[R(0, 3)]); row(p, 4, thin ? "x...x...x...x...x...x...x...x..." : "x.oxx.xox.oxx.x2x.oxx.xox.3xx.xo"); chop(p, 1, thin ? "" : sec >= S_FULL ? (R(0, 1) ? "0:1 16:9" : "0:1 6:4 8:5 14:3 16:9 22:3 24:13 30:15x2") : "0:1 8:5 16:9 24:13");
@@ -337,10 +379,10 @@ static int has_lead_now(int s) { return has_lead(s); }
 static int hit_due;                                              /* the orchestra hit still to come, when the tune first opens up */
 static void build(int st, int seed)
 {
-    static const char *const rA[] = { "x..x..x...x.....", "x.....x...x.x...", "x...x..x....x...", "x..x....x..x....", "x...x...x.x....." }, *const rB[] = { "x..x..x..x..x.x.", "x..x..x.x..x..x.", "..x..x..x..x..x.", "x.x..x..x.x..x.." }, *const rD[] = { "x.x.x..x..x.x...", "x...x.x.x..x..x.", "x..x..x.x.x.x...", "x.xx..x.x..x..x.", "x.....x.x.x...x." }, *const rE[] = { "x..x......x.x...", "x..x..x...x.....", "x.....x..x......", "..x..x....x..x..", "x.x....x..x....." }, *const rF[] = { "x.....x...x.....", "..x...x..x......", "x..x......x..x..", "x.........x.x...", "...x..x.....x..." }, *const rG[] = { "x.....x.x...x...", "x...x.....x.x...", "x.....x.....x.x.", "x..x..x.....x...", "x.......x.x.x..." }, *const rH[] = { "x..x..x.x.......", "x.x...x..x..x...", "x.....x.xx..x...", "..x.x...x..x..x.", "x..x.x..x...x..." }, *const rI[] = { "x.xx.xx.x.xx.x..", "..xx..x...xx..x.", "x..x..x..x..x.x.", "x.x.xx..x.x.xx..", "..x..x..x..x.xx." }, *const rC[] = { "x.......x...x...........x.......", "x...x.......x...........x.......", "x.......x.......x...x..........." };
-    const int si = st == MM_JUNGLE ? 0 : st == MM_RAVE ? 1 : st == MM_CHIP ? 3 : st == MM_GLITCH ? 4 : st == MM_DETROIT ? 5 : st == MM_SYNTH ? 6 : st == MM_ELECTRO ? 7 : st == MM_PSY ? 8 : 2; now_i = si; now_l = seed < 0 ? 0 : seed >= NLV ? NLV - 1 : seed; now_ = recipe(si, now_l); mus_mark = slot >= 0; const signed char *T = now_.t; srand(now_.seed);
+    static const char *const rA[] = { "x..x..x...x.....", "x.....x...x.x...", "x...x..x....x...", "x..x....x..x....", "x...x...x.x....." }, *const rB[] = { "x..x..x..x..x.x.", "x..x..x.x..x..x.", "..x..x..x..x..x.", "x.x..x..x.x..x.." }, *const rD[] = { "x.x.x..x..x.x...", "x...x.x.x..x..x.", "x..x..x.x.x.x...", "x.xx..x.x..x..x.", "x.....x.x.x...x." }, *const rE[] = { "x..x......x.x...", "x..x..x...x.....", "x.....x..x......", "..x..x....x..x..", "x.x....x..x....." }, *const rF[] = { "x.....x...x.....", "..x...x..x......", "x..x......x..x..", "x.........x.x...", "...x..x.....x..." }, *const rG[] = { "x.....x.x...x...", "x...x.....x.x...", "x.....x.....x.x.", "x..x..x.....x...", "x.......x.x.x..." }, *const rH[] = { "x..x..x.x.......", "x.x...x..x..x...", "x.....x.xx..x...", "..x.x...x..x..x.", "x..x.x..x...x..." }, *const rI[] = { "x.xx.xx.x.xx.x..", "..xx..x...xx..x.", "x..x..x..x..x.x.", "x.x.xx..x.x.xx..", "..x..x..x..x.xx." }, *const rJ[] = { "x...x.x.x...x...", "x.x.x...x.x.x...", "x.....x.x.x.x...", "x...x...x.x.x.x.", "x.xxx...x...x.x." }, *const rC[] = { "x.......x...x...........x.......", "x...x.......x...........x.......", "x.......x.......x...x..........." };
+    const int si = st == MM_JUNGLE ? 0 : st == MM_RAVE ? 1 : st == MM_CHIP ? 3 : st == MM_GLITCH ? 4 : st == MM_DETROIT ? 5 : st == MM_SYNTH ? 6 : st == MM_ELECTRO ? 7 : st == MM_PSY ? 8 : st == MM_RADIO ? 9 : 2; now_i = si; now_l = seed < 0 ? 0 : seed >= NLV ? NLV - 1 : seed; now_ = recipe(si, now_l); mus_mark = slot >= 0; const signed char *T = now_.t; srand(now_.seed);
     squelch = -1; style = st; eng_stop(); project_new(); int16_t *g = PJ.g; mz_pads = 1; g[G_SCALE] = 1; g[G_DUCK] = 0; g[G_GLON] = 1; g[G_GLTO] = 0; g[G_VOLUME] = 92; g[G_COMP] = 34; g[G_DRIVE] = 12;
-    static const int keys[7] = { 9, 4, 2, 7, 0, 5, 11 }; key = g[G_ROOT] = keys[T[T_KEY]]; int hb = 1, oct = 0, bk = 0; const char *const *rh = (const char *const *[]){ rA, rB, rC, rD, rE, rF, rG, rH, rI }[si]; const int nr = nval[si][T_RHYTHM], r1 = T[T_RHYTHM], r2 = (r1 + R(1, nr - 1)) % nr;
+    static const int keys[7] = { 9, 4, 2, 7, 0, 5, 11 }; key = g[G_ROOT] = keys[T[T_KEY]]; int hb = 1, oct = 0, bk = 0; const char *const *rh = (const char *const *[]){ rA, rB, rC, rD, rE, rF, rG, rH, rI, rJ }[si]; const int nr = nval[si][T_RHYTHM], r1 = T[T_RHYTHM], r2 = (r1 + R(1, nr - 1)) % nr;
     if (si == 0) { g[G_BPM] = (int[]){ 164, 166, 168, 170, 158, 174, 154, 161 }[T[T_TEMPO]]; g[G_AMOOD] = 0; g[G_DTIME] = 7; g[G_RSIZE] = 88; use_kit(kit909); use_break(0, T[T_BREAK], 96); use_break(1, T[T_TOPS], 84); PJ.p[1][P_VCF] = 3; PJ.p[1][P_CUTOFF] = 66;
         preset_apply(T_SYN1, 1); PJ.p[T_SYN1][P_LEVEL] = 104; 
         mz_level = .5f; chords(T[T_CHORDS], 62, T[T_JAZZ] > 0); oct = T[T_LEAD] == 1 ? 0 : key > 6; }
@@ -368,24 +410,28 @@ static void build(int st, int seed)
     else if (si == 8) { g[G_BPM] = (int[]){ 142, 144, 140, 145, 138, 143, 146, 148 }[T[T_TEMPO]] + deep() * 4; g[G_AMOOD] = 1; g[G_DTIME] = 7; g[G_RSIZE] = 80; g[G_DUCK] = 30; use_kit(kitPSY); preset_apply(T_NOISE, 2); PJ.p[T_NOISE][P_LEVEL] = 44;
         int16_t *b = PJ.p[T_SYN1]; preset_apply(T_SYN1, 1); b[P_OSC1] = 0; b[P_MIX] = 0; b[P_DETUNE] = 0; b[P_SUB] = 40; b[P_DECAY] = 44; b[P_SUSTAIN] = 0; b[P_RELEASE] = 8; b[P_CUTOFF] = 46; b[P_RESO] = 30; b[P_FENV] = 30; b[P_FDECAY] = 36; b[P_DRIVE] = 22; b[P_LEVEL] = 114;
         PJ.p[0][P_LEVEL] = 104; PJ.p[2][P_LEVEL] = 68; PJ.p[2][P_REVERB] = 30; PJ.p[3][P_LEVEL] = 50; PJ.p[3][P_DELAY] = 44; PJ.p[4][P_LEVEL] = 54; PJ.p[5][P_LEVEL] = 66; PJ.p[6][P_LEVEL] = 76; mz_level = .5f; chords(T[T_CHORDS], 62, 0); oct = key < 5; bk = 20 + T[T_BASS]; }
+    else if (si == 9) { g[G_BPM] = (int[]){ 112, 116, 108, 120, 104, 124, 118, 100 }[T[T_TEMPO]]; g[G_AMOOD] = 0; g[G_DTIME] = 7; g[G_DFB] = 68; g[G_DWOB] = 34; g[G_RSIZE] = 108; g[G_SHIMMER] = 20; g[G_DUCK] = 0; g[G_DRIVE] = 10; use_kit(kitTAPE); preset_apply(T_NOISE, 4); PJ.p[T_NOISE][P_LEVEL] = 46;
+        int16_t *b = PJ.p[T_SYN1]; preset_apply(T_SYN1, 2); b[P_INTERVAL] = 0; b[P_OSC2] = 1; b[P_DETUNE] = 16; b[P_SUB] = 50; b[P_DECAY] = 58; b[P_SUSTAIN] = 55; b[P_CUTOFF] = 48; b[P_RESO] = 40; b[P_FENV] = 34; b[P_FDECAY] = 46; b[P_DRIVE] = 14; b[P_GLIDE] = 44; b[P_LEVEL] = 104;
+        PJ.p[0][P_LEVEL] = 98; PJ.p[1][P_LEVEL] = 66; PJ.p[1][P_DELAY] = 34; PJ.p[2][P_LEVEL] = 78; PJ.p[2][P_REVERB] = 50; PJ.p[3][P_LEVEL] = 74; PJ.p[3][P_DELAY] = 44; PJ.p[3][P_PAN] = -30; PJ.p[4][P_LEVEL] = 60; PJ.p[5][P_LEVEL] = 62; PJ.p[5][P_DELAY] = 56; PJ.p[5][P_PAN] = 34; PJ.p[6][P_LEVEL] = 62; PJ.p[6][P_DELAY] = 46; PJ.p[6][P_REVERB] = 44; PJ.p[6][P_PAN] = 22;
+        mz_level = .8f; chords(T[T_CHORDS], 62, T[T_JAZZ] > 0); bk = 24 + T[T_BASS]; fig = now_.seed / 17 % 3; gliss = now_.seed / 29 % 2; }
     else { g[G_BPM] = (int[]){ 88, 90, 92, 94, 96, 80, 74, 102 }[T[T_TEMPO]]; g[G_AMOOD] = 0; g[G_DTIME] = 9; g[G_RSIZE] = 112; g[G_SHIMMER] = 35; use_kit(kitCR); preset_apply(T_SYN1, 1); PJ.p[T_SYN1][P_ATTACK] = 50; PJ.p[T_SYN1][P_RELEASE] = 70; PJ.p[T_SYN1][P_LEVEL] = 100; 
         mz_level = .75f; chords(T[T_CHORDS], 62, T[T_JAZZ] > 0); hb = 2; bk = 3; }
     static const char *const pf[] = { "C..C..C..C..C.C.", "C..l.C..C..l.C.C", "C.lC..C.l.C..lC.", "..C...C...C...C.", "C..C..l.C..C..C." }, *const ps[] = { "C.....C...C.....", "C..C......C.....", "C.....l.C.....C.", "C...C.....C..C..", "......C.C......." };
-    static const signed char kinds[NST][5] = { { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 0, -1, -2 }, { 0 }, { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 1 + OS_STAB, -1, 1 + OS_ORGAN, 0, 1 + OS_PIANO }, { -1 }, { 0, -1, 1 + OS_STAB, 1 + OS_ORGAN }, { -1, 0, 1 + OS_STAB } }; const int kk = kinds[si][T[T_KEYS]]; chip_way = si == 3 ? T[T_KEYS] : 0; piano_on = kk > 0 ? kk : 0; arp_on = kk == -1; choir_on = kk == -2; hoover_on = T[T_WHO]; reese_on = T[T_LOW]; arp_way = now_.seed / 11 % 6; arp_oct = 2 + now_.seed / 67 % 2; arp_every = si == 2 ? 2 : 1; if (arp_on) mz_level *= .8f; if (choir_on) mz_level *= .6f;
+    static const signed char kinds[NST][5] = { { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 0, -1, -2 }, { 0 }, { 0, 1 + OS_PIANO, -1, 1 + OS_ORGAN, 1 + OS_STAB }, { 1 + OS_STAB, -1, 1 + OS_ORGAN, 0, 1 + OS_PIANO }, { -1 }, { 0, -1, 1 + OS_STAB, 1 + OS_ORGAN }, { -1, 0, 1 + OS_STAB }, { 0, 0, -2 } }; const int kk = kinds[si][T[T_KEYS]]; chip_way = si == 3 ? T[T_KEYS] : 0; piano_on = kk > 0 ? kk : 0; arp_on = kk == -1; choir_on = kk == -2; hoover_on = T[T_WHO]; reese_on = T[T_LOW]; arp_way = now_.seed / 11 % 6; arp_oct = 2 + now_.seed / 67 % 2; arp_every = si == 2 ? 2 : 1; if (arp_on) mz_level *= .8f; if (choir_on) mz_level *= .6f; os_wow = 1;
     if (reese_on) { int16_t *b = PJ.p[T_SYN1]; b[P_OSC1] = b[P_OSC2] = 0; b[P_INTERVAL] = 0; b[P_MIX] = 64; b[P_DETUNE] = 66; b[P_SUB] = 58; b[P_VCF] = 2; b[P_CUTOFF] = 56; b[P_RESO] = 22; b[P_FENV] = 0; b[P_LWAVE] = 1; b[P_LRATE] = 7; b[P_LDEPTH] = 26; b[P_LDEST] = 1; b[P_DRIVE] = 34; b[P_GLIDE] = 40; b[P_SUSTAIN] = 112; b[P_LEVEL] = 96; }      /* the Reese: two saws a fifth of a semitone apart, beating against each other, under a slowly moving filter */
 
     riff = (si == 0 || si == 4 ? ps : pf)[now_.seed / 7 % 5]; if (piano_on) mz_level *= .55f; os_stop();
     lead_a = LSET[si][T[T_LEAD]]; lead_b = LSET[si][(T[T_LEAD] + 1 + now_.seed / 13 % 7) % 8]; lead_gain = hoover_on ? 0 : 1; roll = T[T_ROLL]; lead_set(lead_a);      /* a second sound for the second tune */
     hk[0] = hook(rh[r1], T[T_MOVE], 600); hk[1] = hook(rh[r2], T[T_MOVE], 600); hk_bars = hb; hk_oct = oct; feel = T[T_FEEL]; jazz = T[T_JAZZ]; pass = 0; bpm0 = g[G_BPM]; bpm_now = si == 2 ? bpm0 : bpm0 - 3; g[G_BPM] = bpm_now;
-    { static const signed char sw[NST][3] = { { 0, 9, 17 }, { 0, 8, 15 }, { 0, 18, 30 }, { 0, 14 }, { 26, 32, 38 }, { 8, 14, 22 }, { 0, 0 }, { 0, 10 }, { 0 } }; g[G_SWING] = sw[si][jazz]; }
-    static const char *const nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, *const sn[NST] = { "Jungle", "Rave", "Ambient", "8-bit", "Glitch", "Detroit", "Synth", "Electro", "Psy" }; { int n = snprintf(mus_name, sizeof mus_name, "%s %sm %d", sn[si], nn[key], bpm0); const char *const w[5] = { hoover_on ? "hoover" : 0, reese_on ? "reese" : 0, piano_on ? (const char *[]){ "piano", 0, "organ", "stab" }[piano_on - 1] : 0, arp_on ? "arp" : choir_on ? "choir" : 0, hoover_on ? 0 : LD[lead_a].name }; const char *sep = ": "; int k = 0; for (int i = 0; i < 5 && k < 2; i++) if (w[i]) { n += snprintf(mus_name + n, sizeof mus_name - n, "%s%s", sep, w[i]); sep = ", "; k++; } }
+    { static const signed char sw[NST][3] = { { 0, 9, 17 }, { 0, 8, 15 }, { 0, 18, 30 }, { 0, 14 }, { 26, 32, 38 }, { 8, 14, 22 }, { 0, 0 }, { 0, 10 }, { 0 }, { 0, 10 } }; g[G_SWING] = sw[si][jazz]; }
+    static const char *const nn[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, *const sn[NST] = { "Jungle", "Rave", "Ambient", "8-bit", "Glitch", "Detroit", "Synth", "Electro", "Psy", "Radio" }; { int n = snprintf(mus_name, sizeof mus_name, "%s %sm %d", sn[si], nn[key], bpm0); const char *const w[5] = { hoover_on ? "hoover" : 0, reese_on ? "reese" : 0, piano_on ? (const char *[]){ "piano", 0, "organ", "stab" }[piano_on - 1] : 0, arp_on ? "arp" : choir_on ? "choir" : 0, hoover_on ? 0 : LD[lead_a].name }; const char *sep = ": "; int k = 0; for (int i = 0; i < 5 && k < 2; i++) if (w[i]) { n += snprintf(mus_name + n, sizeof mus_name - n, "%s%s", sep, w[i]); sep = ", "; k++; } }
     hit_due = 1;
     PJ.p[7][P_LEVEL] = 62; PJ.p[7][P_REVERB] = si == 3 ? 10 : 60; 
     for (int p = 0; p < NPAT; p++) PJ.pat[p].len = 2;
     for (int s = 0; s < NSEC; s++) for (int k = 0; k < 4; k++) for (int f = 0; f < 2; f++) { if (f && (k != 3 || s == S_AIR)) continue; const int p = f ? FILLPAT + s : s * 4 + k;
-        const int amb = st == MM_AMBIENT; if (s > S_AIR || amb) bass(p, k, amb ? 3 : bk == 0 ? (s >= S_FULL) ^ T[T_BASS] : bk);
+        const int amb = st == MM_AMBIENT; if (s > S_AIR || amb) bass(p, k, amb ? 3 : si == 9 && s >= S_TUNE ? (s == S_FULL && bk < 26 ? bk : 26) : bk == 0 ? (s >= S_FULL) ^ T[T_BASS] : bk);
         if (has_lead(s) && (amb || s != S_AIR || k)) lead(p, k, s, k % 2 || f);
-        if (!amb && s > S_AIR) { drums(p, s, f); if (k == 0 && s > S_GROOVE) note(p, 7, 0, 60, 1, 96, 0); } }
+        if (si == 9) note(p, T_NOISE, 0, 60, 31, 90, 0); if (!amb && s > S_AIR) { drums(p, s, f); if (k == 0 && s > S_GROOVE) note(p, 7, 0, 60, 1, 96, 0); } }
     EV.pat = 0; EV.queued = -1; eng_play(0);
 }
 /* ---------------------------------------------------------------- 4. playing it, on a thread of its own */
@@ -424,17 +470,18 @@ static int player(void *u)
         PJ.g[G_GLTO] = dead > SR * 3 / 2 || style == MM_GLITCH ? 2 : 0; EV.glive = dead > SR * 3 / 2 ? 1 << L_TAPE : zhold > 0 ? 1 << L_RETRIG : 0; EV.sx = SDL_AtomicGet(&aSx) / 1000.f; EV.sy = SDL_AtomicGet(&aSy) / 1000.f;
         if (squelch >= 0) { static float bars; static unsigned sd; if (sd != now_.seed) { sd = now_.seed; bars = 0; } bars += 64.f / SR * PJ.g[G_BPM] / 240; squelch_move(EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, heat, bars); }
         if (style == MM_GLITCH) { static float part; static int at; if (at != EV.pos) { at = EV.pos; part = 0; } wobble(EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, EV.pos, part < 1 ? part : 1, heat); part += 64.f / SR * PJ.g[G_BPM] / 15; }
+        if (style == MM_RADIO) { static float a, f; a += 64.f / SR * .55f * 6.2832f; f += 64.f / SR * 5.3f * 6.2832f; if (a > 6.2832f) a -= 6.2832f; if (f > 6.2832f) f -= 6.2832f; os_wow = 1 + .0030f * sinf(a) + .0008f * sinf(f); }      /* an old cassette: a slow drift of a few hundredths of a semitone, and a quick flutter */
         if (style == MM_PSY) { const float w = .5f - .5f * cosf(SDL_GetPerformanceCounter() / hz * .4f), x = heat * .65f + deep() * .35f; PJ.p[T_SYN1][P_CUTOFF] = 43 + x * 13; if (lead_now == 8) { PJ.p[T_SYN2][P_CUTOFF] = 48 + 14 * w + 12 * x; PJ.p[T_SYN2][P_RESO] = 60 + 34 * x; } }      /* psytrance opens up as it gets hotter, and from level to level */
         eng_render(b, 64);
         if (EV.pat != lastpat || (EV.pos == 0 && lastpos > 0)) { lastpat = EV.pat; const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4; mz_cut = cut_[s] * (bare ? .8f : 1); mz_chord(voic[EV.pat >= FILLPAT ? 3 : EV.pat % 4]); }
         os_level = OS_LEVEL * (.3f + .7f * mz_band); if (dead > 0) os_stop();
-        if (EV.pos != lastpos) { lastpos = EV.pos; if (dead <= 0) { const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, c = EV.pat >= FILLPAT ? 3 : EV.pat % 4; keys_step(s, c, EV.pos); arp_step(s, c, EV.pos, heat); if (scene != SC_WARP) chip_step(s, c, EV.pos); hoover_step(EV.pat, EV.pos);
+        if (EV.pos != lastpos) { lastpos = EV.pos; if (dead <= 0) { const int s = EV.pat >= FILLPAT ? EV.pat - FILLPAT : EV.pat / 4, c = EV.pat >= FILLPAT ? 3 : EV.pat % 4; keys_step(s, c, EV.pos); arp_step(s, c, EV.pos, heat); if (scene != SC_WARP) chip_step(s, c, EV.pos), radio_step(s, EV.pat, c, EV.pos); hoover_step(EV.pat, EV.pos);
                 if (EV.pos == 0) { const int k = s == S_FULL2 || (style == MM_AMBIENT && s == S_FULL) ? lead_b : lead_a; if (k != lead_now) lead_set(k); }
                 if (EV.pos == 0 && choir_on && style == MM_AMBIENT) choir_chord(c, .75f, 440.f / PJ.g[G_BPM]);
                 if (EV.pos == 0 && s >= S_FULL && hit_due) { hit_due = 0; if (style != MM_AMBIENT) big_hit(deg(ch[c]) % 12, .8f, 1.6f); }
                 if (SDL_AtomicGet(&aLast) && style != MM_AMBIENT && scene == SC_PLAY) { if (--siren_wait <= 0 && EV.pos == 16) { siren_wait = 250; if (style == MM_CHIP) os_arp((int[]){ 72 + key, 78 + key }, 2, .3f, .2f, 1.2f, .15f); else os_note(OS_SIREN, 62 + key % 6, .55f, .2f, 1.9f); } } else siren_wait = 20; } if (EV.pos % 4 == 0) mus_beat = 1;
             if (EV.pos % 8 == 0 && style != MM_AMBIENT) { const float want = bpm0 - 3 + (pass < 3 ? pass : 3) + heat * 4; bpm_now += (want - bpm_now) * .12f; PJ.g[G_BPM] = lrintf(bpm_now); }      /* a few beats a minute slower at first, and faster when things hot up */
-            if (EV.pos == 29) next(scene == SC_MENU && style != MM_AMBIENT ? (rand() % 3 ? S_TUNE : S_AIR) : style == MM_AMBIENT ? (scene == SC_MENU ? S_AIR + (rand() % 3) * 2 : heat > .5f ? S_FULL : S_TUNE) : heat < .16f ? S_GROOVE : heat < .5f ? S_TUNE : S_FULL, heat); }
+            if (EV.pos == 29) next(scene == SC_MENU && style != MM_AMBIENT ? (rand() % 3 == (style == MM_RADIO) ? S_AIR : style == MM_RADIO && rand() % 3 ? S_AIR : S_TUNE) : style == MM_AMBIENT ? (scene == SC_MENU ? S_AIR + (rand() % 3) * 2 : heat > .5f ? S_FULL : S_TUNE) : heat < .16f ? S_GROOVE : heat < .5f ? S_TUNE : S_FULL, heat); }
         const int changing = st != curst || lv != curlv; const float to = changing ? 0 : scene == SC_WARP ? .5f : 1, how = changing ? (quick ? .0004f : .00014f) : to < fade ? .00003f : .00005f; int w = SDL_AtomicGet(&wr);       /* a level ends: down to half. The next one starts: away in under a second, then the new tune comes up over one and a half */
         for (int i = 0; i < 64; i++) { fade += (to - fade) * how; if (changing && fade < .02f) fade = 0; ring[w & (RING - 1)][0] = b[i * 2] * fade; ring[w & (RING - 1)][1] = b[i * 2 + 1] * fade; w++; } SDL_AtomicSet(&wr, w);
         cost += (SDL_GetPerformanceCounter() - t0) / hz; if (++costn >= 700) { mus_cost = cost / (costn * 64.0 / SR) * 100; cost = 0; costn = 0; }

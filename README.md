@@ -12,7 +12,7 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 - **Reactions:** shockwaves for the Superzapper, a flash when you lose a life.
 - **Stick control:** the game's hidden analogue mode, spread over the whole stick.
 - **Music:** jungle and rave for the levels and ambient for the menus, composed live by the [GROOVE-36](https://github.com/Znidz/GROOVE-36) sound engine. Every game gets new tunes, and each one builds up and re-phrases itself as you play. Mark a tune good or bad and it learns what you like. The original music is a setting away.
-- **Nine kinds of music:** set **Music** in the menu to jungle and rave together or either alone, ambient, 8-bit, glitch hop, Detroit techno, synthwave, electro or psytrance. The six from 8-bit on also play in the menus, more gently.
+- **Many kinds of music:** set **Music** in the menu to jungle and rave together or either alone, ambient, 8-bit, glitch hop, Detroit techno, synthwave, electro, psytrance or radiophonic (early Moog records, 1960s tape studios and new age cassettes in one). Those from 8-bit on also play in the menus, more gently.
 - **Restart Best:** start from any level you have reached, with your best score and most lives from there.
 - **Bullet time:** a second of slow motion when something is about to catch you, then a recharge.
 

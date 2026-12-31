@@ -12,6 +12,8 @@
  *   hoover   a crowd of detuned saws with a wavering square wave below; it swoops up into its notes
  *   choir    a buzz shaped by the mouth's three resonances for "aah", four singers, each with a slightly different wobble
  *   pulse    the thin buzz of an 8-bit console: high for a quarter of the time, low for the rest
+ *   moog     two saws and a square through a filter that snaps shut, like a big modular synth of 1968: warm, round, exact
+ *   harp     a zither or harp string: bright at first, then a long, clear ring
  *   siren    a soft square wave whose pitch swings up and down, sent mostly to the echo
  */
 #include <math.h>
@@ -23,8 +25,8 @@
 #define NV 24
 static const struct { short base, gap, zones; float secs, gain, delay, reverb; int loop; } IN[OS_N] = {       /* lowest sample, keys between samples, how many; its length; how loud, and how much goes to the echo and the reverb */
     { 42, 6, 7, 2, 1, .16f, .30f, 0 }, { 42, 6, 7, 2, 1.7f, .42f, .22f, 0 }, { 36, 8, 6, 1.6f, .52f, .10f, .16f, 1 }, { 46, 6, 4, .9f, 1.6f, .24f, .30f, 0 },
-    { 44, 6, 3, 1.8f, 1.35f, .12f, .50f, 0 }, { 34, 8, 6, 2.2f, 1, .22f, .28f, 1 }, { 46, 9, 4, 3.6f, .85f, .15f, .70f, 1 }, { 62, 12, 1, 1, 1, .85f, .35f, 1 }, { 48, 6, 8, 1, 2.2f, .16f, .05f, 1 } };
-static float *volatile smp[OS_N][8]; float os_level = 1; volatile int os_quit;
+    { 44, 6, 3, 1.8f, 1.35f, .12f, .50f, 0 }, { 34, 8, 6, 2.2f, 1, .22f, .28f, 1 }, { 46, 9, 4, 3.6f, .85f, .15f, .70f, 1 }, { 62, 12, 1, 1, 1, .85f, .35f, 1 }, { 48, 6, 8, 1, 2.2f, .16f, .05f, 1 }, { 40, 6, 8, 1.1f, 1.15f, .10f, .16f, 0 }, { 45, 6, 8, 2.6f, 1.2f, .30f, .50f, 0 } };
+static float *volatile smp[OS_N][8]; float os_level = 1, os_wow = 1; volatile int os_quit;
 static struct voice { const float *s; int len, lp0; float pos, step, amp, l, r, lp, lpk, env, rel, up, ds, rs, bend, bendk, wob, wobd, wobp; int left, on; float ar[6], arl, art; int arn, ari; } vo[NV];
 
 static float noise(void) { static unsigned r = 1234; r = r * 1664525u + 1013904223u; return (int)r / 2147483648.f; }
@@ -86,11 +88,19 @@ static void choir(float *o, int n, int note)
     for (int i = 0; i < n; i++) { br += (noise() - br) * .25f; br2 += (br - br2) * .02f; o[i] += (br - br2) * .35f; } crush(o, n, 1.1f, 60, 0, 0);
 }
 static void siren(float *o, int n, int note) { for (int k = 1; k < 8; k += 2) ring(o, n, roundf(hz(note)) * k, 0, 1.f / (k * k * .7f), 1000); crush(o, n, 1.2f, 127, 0, 0); }
+static void moog(float *o, int n, int note)
+{
+    float p[3] = { 0, .37f, .71f }, z[4] = { 0 }; const float d = hz(note) / OSR;
+    for (int i = 0; i < n; i++) { const float t = (float)i / OSR, x = saw(&p[0], d) + saw(&p[1], d * 1.003f) * .8f + (saw(&p[2], d * .5f) > 0 ? .35f : -.35f), fc = 260 + hz(note) * 1.2f + 3600 * expf(-t * 13) + 700 * expf(-t * 3), k = 1 - expf(-6.2832f * fc / OSR), in = tanhf((x - 1.7f * z[3]) * .7f);      /* four stages in a row, fed back: the ladder filter */
+        z[0] += (in - z[0]) * k; z[1] += (z[0] - z[1]) * k; z[2] += (z[1] - z[2]) * k; z[3] += (z[2] - z[3]) * k; o[i] = z[3] * (expf(-t * 2.6f) * .8f + expf(-t * 9) * .4f); }
+    crush(o, n, 1.3f, 800, 40, 1500);
+}
+static void harp(float *o, int n, int note) { for (int k = 1; k <= 16; k++) { const float f = k * hz(note) * sqrtf(1 + .00025f * k * k), a = fabsf(sinf(3.14159f * k / 5.3f)) / powf(k, 1.1f); ring(o, n, f, k * .9f, a, 1.1f / (1 + .35f * k) + .04f); ring(o, n, f * 1.0016f, k * 1.7f, a * .6f, 1.3f / (1 + .4f * k) + .04f); } crush(o, n, 1.1f, 600, 14, 3000); }
 static void pulse(float *o, int n, int note) { const float d = roundf(hz(note)) / OSR; double q = 0; for (int i = 0; i < n; i++) { float e = q + .75f; if (e >= 1) e -= 1; o[i] = roundf(((q < .25 ? .75f : -.25f) + (blep(q, d) - blep(e, d)) * .5f) * 60) / 60; if ((q += d) >= 1) q -= 1; } }
 
 void os_init(void)
 {
-    static void (*const make[OS_N])(float *, int, int) = { piano, arp, organ, stab, orch, hoover, choir, siren, pulse };
+    static void (*const make[OS_N])(float *, int, int) = { piano, arp, organ, stab, orch, hoover, choir, siren, pulse, moog, harp };
     for (int k = 0; k < OS_N; k++) for (int z = 0; z < IN[k].zones && !os_quit; z++) { const int n = IN[k].secs * OSR; float *o = calloc(n + 1, sizeof *o); if (!o || smp[k][z]) { free(o); continue; } make[k](o, n, IN[k].base + z * IN[k].gap);
         if (IN[k].loop && k < OS_SIREN) { const int f = n / 4; for (int i = 0; i < f; i++) { const float w = i / (float)f, a = o[n - f + i], b = o[n / 2 - f + i]; o[n - f + i] = a * sqrtf(1 - w) + b * sqrtf(w); } } o[n] = IN[k].loop ? o[k >= OS_SIREN ? 0 : n / 2] : 0; smp[k][z] = o; }      /* to go round: the end melts into the middle, where it starts again */
 }
@@ -103,7 +113,7 @@ static struct voice *start(int inst, int note, float vel, float pan, float secs)
     if (inst == OS_ARP) { v->lpk = .05f + .32f * vel; v->amp = (.35f + .5f * vel) * IN[inst].gain; }
     if (inst == OS_HOOVER) { v->bend = secs > .25f ? .70f : .84f; v->bendk = secs > .25f ? .00035f : .0009f; v->lpk = .10f + .22f * vel; v->rel = .9990f; }          /* swoops up from a fifth or so below */
     if (inst == OS_CHOIR) { v->env = .001f; v->up = .00005f; v->rel = .99994f; v->lpk = .35f; } if (inst == OS_ORCH) v->lpk = .5f;
-    if (inst == OS_SIREN) { v->wob = 1.6f; v->wobd = .26f; v->env = .001f; v->up = .00015f; v->rel = .9996f; v->lpk = .13f; } if (inst == OS_PULSE) { v->lpk = .42f; v->rel = .9975f; } return v;
+    if (inst == OS_SIREN) { v->wob = 1.6f; v->wobd = .26f; v->env = .001f; v->up = .00015f; v->rel = .9996f; v->lpk = .13f; } if (inst == OS_MOOG) { v->lpk = .22f + .5f * vel; v->rel = .9985f; } if (inst == OS_HARP) { v->lpk = .20f + .5f * vel; v->rel = .9998f; } if (inst == OS_PULSE) { v->lpk = .42f; v->rel = .9975f; } return v;
 }
 void os_note(int inst, int note, float vel, float pan, float secs) { start(inst, note, vel, pan, secs); }
 void os_arp(const int *note, int n, float vel, float pan, float secs, float each)
@@ -119,6 +129,6 @@ void os_render(float *L, float *R, float *delay, float *reverb, int n)
         for (int i = 0; i < n; i++) { int p = (int)v->pos; if (p >= v->len) { if (v->lp0 < 0) { v->on = 0; break; } v->pos -= v->len - v->lp0; p = (int)v->pos; } lv += (os_level - lv) * .002f;
             const float f = v->pos - p, x = f < .5f ? v->s[p] : v->s[p] + (v->s[p + 1] - v->s[p]) * (f * 2 - 1);      /* half holding each reading, half gliding: some of the grit, not all of it */
             v->lp += (x - v->lp) * v->lpk; if (v->left-- <= 0) { if ((v->env *= v->rel) < .003f) { v->on = 0; break; } } else if (v->env < 1) { v->env += v->up; if (v->env > 1) v->env = 1; }
-            if (!v->wob) v->bend += (1 - v->bend) * v->bendk; const float y = v->lp * v->amp * v->env * lv; L[i] += y * v->l; R[i] += y * v->r; delay[i] += y * v->ds; reverb[i] += y * v->rs; v->pos += v->step * v->bend; } }
+            if (!v->wob) v->bend += (os_wow - v->bend) * v->bendk; const float y = v->lp * v->amp * v->env * lv; L[i] += y * v->l; R[i] += y * v->r; delay[i] += y * v->ds; reverb[i] += y * v->rs; v->pos += v->step * v->bend; } }
     for (int i = 0; i < n; i++) lev += (os_level - lev) * .002f;
 }

@@ -1,14 +1,10 @@
 For the R36S and similar handhelds (Knulli, ArkOS, ROCKNIX, muOS). Unzip it into `roms/ports`, over the old version: your saves and settings stay.
 
-- **Six new kinds of music**, under Music in the menu:
-  - **8-bit**: square-wave tunes, chords made of very quick notes, a bouncing bass and noise drums.
-  - **Glitch hop**: slower and swung, with a wobbling bass and beats that stutter, reverse and smear.
-  - **Detroit techno**: a steady kick, rolling hats, short bass and echoing minor chords.
-  - **Synthwave**: running bass, arpeggios and big gated drums.
-  - **Electro**: 808-style beats, robotic bass and zaps.
-  - **Psytrance**: galloping bass. It opens up and gets faster from level to level.
-- Good and bad marks work for each of them separately. Your settings and the tunes you marked stay as they are.
+- **A new kind of music: Radiophonic**, under Music in the menu. It blends three kinds of early electronic music, and the game's pace decides which is in front:
+  - **Calm**: a new age cassette, with a harp, a choir and the sea.
+  - **Warming up**: a 1960s tape studio, with tuned metal, sounds played backwards and a galloping bass.
+  - **Busy**: baroque counterpoint on a big modular synth. In the thick of it, all three at once.
 
-New in 0.2.11: try the effects in the menu, and a line of help for every setting.
+New in 0.2.12: 8-bit, glitch hop, Detroit, synthwave, electro and psytrance.
 
 No game is included: you need your own disc image of the American Tempest X3.

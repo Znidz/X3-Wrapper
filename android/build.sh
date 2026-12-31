@@ -30,4 +30,4 @@ rm -f "$OUT/un.apk" "$OUT/al.apk"; "$BT/aapt" package -f ${DEBUG:+--debug-mode} 
 "$BT/zipalign" -f -p 4 "$OUT/un.apk" "$OUT/al.apk"
 if [ -z "$KEYSTORE_FILE" ]; then KEYSTORE_FILE=$OUT/throwaway.keystore; KEYSTORE_PASS=throwaway; echo "signing with a throwaway key"; [ -f "$KEYSTORE_FILE" ] || keytool -genkeypair -keystore "$KEYSTORE_FILE" -storepass throwaway -keypass throwaway -alias x3 -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=X3 Wrapper" 2> /dev/null; fi
 export KEYSTORE_PASS; "$BT/apksigner" sign --ks "$KEYSTORE_FILE" --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS ${KEYSTORE_ALIAS:+--ks-key-alias "$KEYSTORE_ALIAS"} --out "$ROOT/build/X3-Wrapper.apk" "$OUT/al.apk"
-"$BT/apksigner" verify "$ROOT/build/X3-Wrapper.apk"; ls -la "$ROOT/build/X3-Wrapper.apk"
+"$BT/apksigner" verify --print-certs "$ROOT/build/X3-Wrapper.apk" | grep -E "certificate (DN|SHA-256)"; ls -la "$ROOT/build/X3-Wrapper.apk"

@@ -1,8 +1,8 @@
 /* Every effect is a small fragment shader (a program run for each pixel by the graphics chip). GLES 2. */
 #define HEAD "#ifdef GL_ES\n#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n#endif\nvarying vec2 v;\n"
-/* CUR(p) = the game's picture at the place p of the screen. On a phone the picture is only part of the screen: map says where it is, and its edges fade out. */
+/* CUR(p) = the game's picture at the place p of the screen. On a phone the picture is only part of the screen: map says where it is, and towards its edges it fades into our own drawing of what goes past them (wheel). */
 #define GAME "uniform sampler2D cur;\n#ifdef PHONE\nuniform vec4 map; uniform vec2 asp, mid; uniform float fade, wheel_on; uniform sampler2D wheel;\n" \
-"vec3 CUR(vec2 p){ vec2 g=p*map.xy+map.zw, i=step(vec2(0.0),g)*step(g,vec2(1.0)), e=smoothstep(vec2(0.0),vec2(0.05,0.07),g)*smoothstep(vec2(0.0),vec2(0.05,0.07),1.0-g); vec3 c=texture2D(cur,g).rgb; c*=i.x*i.y*mix(1.0,max(e.x*e.y,smoothstep(0.2,0.5,max(c.r,max(c.g,c.b)))),fade); return wheel_on>0.5?mix(texture2D(wheel,p).rgb,c,smoothstep(0.01,0.07,max(c.r,max(c.g,c.b)))):c; }\n" \
+"vec3 CUR(vec2 p){ vec2 g=p*map.xy+map.zw, i=step(vec2(0.0),g)*step(g,vec2(1.0)), e=smoothstep(vec2(0.0),vec2(0.05),g)*smoothstep(vec2(0.0),vec2(0.05),1.0-g); vec3 c=texture2D(cur,g).rgb*i.x*i.y; float k=mix(1.0,e.x*e.y,fade); if(wheel_on>0.5){ vec3 w=texture2D(wheel,p).rgb; return mix(w,mix(w,c,smoothstep(0.01,0.07,max(c.r,max(c.g,c.b)))),k); } return c*k; }\n" \
 "#define CORNER false\n#else\n#define asp vec2(1.333,1.0)\n#define mid vec2(0.5)\n#define CUR(p) texture2D(cur,p).rgb\n#define CORNER (v.x<0.45&&v.y<0.22)\n#endif\n"
 static const char *VS = "attribute vec2 p; varying vec2 v; uniform vec2 flip; void main(){ v=p; if(flip.x>0.5) v.y=1.0-v.y; gl_Position=vec4(p*2.0-1.0,0.0,1.0); }";
 

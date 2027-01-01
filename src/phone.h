@@ -49,17 +49,37 @@ static float huge_[3][60 * 6][5]; static int h_[3];
 #define huge(age) huge_[(w0 + 3 - (age)) % 3]
 #define n_huge(age) h_[(w0 + 3 - (age)) % 3]
 static int too_big(float (*q)[2], int nv) { for (int t = 0; t < nv - 2; t++) for (int i = 0; i < 3; i++) for (int k = 0; k < i; k++) if (fabsf(q[t + i][0] - q[t + k][0]) >= 1023 || fabsf(q[t + i][1] - q[t + k][1]) >= 511) return 1; return 0; }
+/* Near its edge the game's picture fades into our own drawing of the same shapes, so that no edge shows. BX, BY: how wide that band is, in the picture's 320 x 240 dots */
+#define BX 16
+#define BY 12
+static int inner(float x, float y) { return x >= BX + 2 && x <= 318 - BX && y >= BY + 2 && y <= 238 - BY; }
 /* Zap rays, sparks and the like: anything plain that goes past the picture's edge. Returns 1 if the game should not draw it */
 static int ray_add(const uint32_t *p, int nv, int step)
 {
-    float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= q[i][0] < 0 || q[i][0] > 320 || q[i][1] < 0 || q[i][1] > 240; }
+    float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= !inner(q[i][0], q[i][1]); }
     static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (!out) return 0; const int n = nv == 4 ? 6 : 3;
     if (too_big(q, nv) && n_huge(0) + 6 <= 60 * 6) { for (int i = 0; i < n; i++) { const uint32_t c = p[step == 2 && o[i] ? o[i] * 2 : 0]; float *v = huge(0)[n_huge(0)++]; v[0] = q[o[i]][0]; v[1] = q[o[i]][1]; for (int k = 0; k < 3; k++) v[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1; }
     if (n_wheel(0) + 6 > PANELS * 6) return 0; for (int i = 0; i < n; i++) corner(q[o[i]][0], q[o[i]][1], p[step == 2 && o[i] ? o[i] * 2 : 0]); return 0;
 }
+/* Lines: the droid and other wire-frame things. a, b: where the ends are in the game's own scene. On whole dots, as the game draws them, so that the two match where they meet. Returns 1 if the game should not draw it, as the console leaves out very long lines */
+static int line_add(uint32_t a, uint32_t b, uint32_t ca, uint32_t cb)
+{
+    const float x0 = rintf((X_(a) - bx0) * 320 / (bx1 - bx0)), y0 = rintf((Y_(a) - by0) * 240 / (by1 - by0)), x1 = rintf((X_(b) - bx0) * 320 / (bx1 - bx0)), y1 = rintf((Y_(b) - by0) * 240 / (by1 - by0));
+    if (inner(x0, y0) && inner(x1, y1)) return 0;
+    const float w = .64f, dx = fabsf(x1 - x0) < fabsf(y1 - y0) ? w : 0, dy = dx ? 0 : w; const int big = fabsf(x1 - x0) >= 1023 || fabsf(y1 - y0) >= 511; const float ex = dx ? 0 : x1 > x0 ? w : -w, ey = dx ? y1 > y0 ? w : -w : 0;      /* one dot thick, and it covers its last dot too */
+    const float ox = dx ? .18f : 0, oy = dx ? 0 : .18f, X0 = x0 + ox, Y0 = y0 + oy, X1 = x1 + ex + ox, Y1 = y1 + ey + oy, q[6][2] = { { X0, Y0 }, { X1, Y1 }, { X0 + dx, Y0 + dy }, { X1, Y1 }, { X1 + dx, Y1 + dy }, { X0 + dx, Y0 + dy } }; static const int e[6] = { 0, 1, 0, 1, 1, 0 };
+    if (big) { if (n_huge(0) + 6 > 60 * 6) return 0; for (int i = 0; i < 6; i++) { const uint32_t c = e[i] ? cb : ca; float *v = huge(0)[n_huge(0)++]; v[0] = q[i][0]; v[1] = q[i][1]; for (int k = 0; k < 3; k++) v[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1; }
+    if (n_wheel(0) + 6 <= PANELS * 6) for (int i = 0; i < 6; i++) corner(q[i][0], q[i][1], e[i] ? cb : ca); return 0;
+}
+/* A chain of lines. Returns how many words it has, or 0 if its end has not arrived yet */
+static int chain(uint32_t *p, int n)
+{
+    const int sh = p[0] >> 24 & 16, st = sh ? 2 : 1; int e = 2 + sh / 16; while (e < n && !(e >= 2 + st && (p[e] & 0xf000f000u) == 0x50005000u)) e += st; if (e >= n) return 0;
+    if (lift) { uint32_t a = p[1], ca = p[0]; p[1] = cam(a); for (int i = 1 + st; i < e; i += st) { const uint32_t b = p[i], cb = sh ? p[i - 1] : ca; line_add(a, b, ca, cb); p[i] = cam(b); a = b; ca = cb; } } return e + 1;
+}
 /* Things with a picture on them: rings, sparks, enemies, letters. The pictures are 256 x 256 pages in the console's video memory, coloured by a list of up to
    256 colours. We unpack the few that are needed. In ours, alpha 0 = nothing there, 128 = may be see-through, 255 = solid. */
-#define PAGES 10
+#define PAGES 16
 static struct { uint32_t key; int used, stale, dirty; GLuint tex; uint32_t px[65536]; } *page_; static int page_t;
 static int page_get(uint32_t page, uint32_t clut, const uint16_t *vram)
 {
@@ -71,7 +91,7 @@ static int page_get(uint32_t page, uint32_t clut, const uint16_t *vram)
     page_[k].key = key; page_[k].used = page_[k].stale = page_t; page_[k].dirty = 1; return k;
 }
 static void page_bind(int k) { if (!page_[k].tex) { gGenTextures(1, &page_[k].tex); page_[k].dirty = 1; } bind(0, page_[k].tex); if (page_[k].dirty) { page_[k].dirty = 0; gTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, page_[k].px); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); } }
-#define SPRITES 160
+#define SPRITES 600
 struct spv { float x, y, u, v, r, g, b, f, a; };                              /* a corner. f, a: how the see-through dots mix: f times ours, plus 1 - a times what was there */
 static struct sprites { int n; short page[SPRITES]; struct spv v[SPRITES * 6]; } spr_[3], msg_;
 #define spr(age) spr_[(w0 + 3 - (age)) % 3]
@@ -84,7 +104,7 @@ static void sprite_add(struct sprites *S, const uint32_t *p, int nv, int step, c
 static void pic_add(const uint32_t *p, int nv, int step, const uint16_t *vram)      /* only if it goes past the edge of the picture, but not if it is all on the far side of it */
 {
     float q[4][2], x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); if (q[i][0] < x0) x0 = q[i][0]; if (q[i][0] > x1) x1 = q[i][0]; if (q[i][1] < y0) y0 = q[i][1]; if (q[i][1] > y1) y1 = q[i][1]; }
-    if (x0 >= 0 && x1 <= 320 && y0 >= 0 && y1 <= 240) return; sprite_add(&spr(0), p, nv, step, (const float (*)[2])q, vram);
+    if (inner(x0, y0) && inner(x1, y1)) return; sprite_add(&spr(0), p, nv, step, (const float (*)[2])q, vram);
 }
 static void sprites_draw(const struct sprites *S, float a, float b, float c, float d, float bright)
 {
@@ -103,7 +123,7 @@ static void msg_step(void)                                                    /*
 }
 static void dot_add(uint32_t c, uint32_t w)
 {
-    const float x = ((int16_t)w - bx0) * 320 / (bx1 - bx0), y = ((int16_t)(w >> 16) - by0) * 240 / (by1 - by0); if ((x >= 0 && x < 320 && y >= 0 && y < 240) || n_wheel(0) + 6 > PANELS * 6) return;
+    const float x = ((int16_t)w - bx0) * 320 / (bx1 - bx0), y = ((int16_t)(w >> 16) - by0) * 240 / (by1 - by0); if (inner(x, y) || n_wheel(0) + 6 > PANELS * 6) return;
     const float a = .9f; corner(x, y, c); corner(x + a, y, c); corner(x, y + a, c); corner(x + a, y, c); corner(x + a, y + a, c); corner(x, y + a, c);
 }
 /* The Configuration screen's pattern is 320 upright lines and 240 level ones, each shading from one colour to another. We carry it on in mirror image. */
@@ -123,7 +143,7 @@ static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) retu
 static void prims(uint32_t *d, int n, const uint16_t *vram)
 {
     for (int i = 0; i < n;) {
-        uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60) || (c >= 0x80 && c < 0xe0) || i + l > n) return;
+        uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60)) { const int m = chain(p, n - i); if (!m) return; i += m; continue; } if ((c >= 0x80 && c < 0xe0) || i + l > n) return;
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
@@ -134,9 +154,12 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
             if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
             else if (lift && !cover) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
         } else if (c >= 0x40 && c < 0x58) {                                   /* a line: the web */
-            const int q = c & 16 ? 3 : 2; if (c & 16) { P0.lines++; if (nlow) { const uint32_t a = p[1], b = p[q]; p[q] = whole_line(a, b); p[1] = whole_line(b, a); } if (!webcol) webcol = p[0] & 0xffffff; bbox(p[1]); bbox(p[q]); } if (lift) { p[1] = cam(p[1]); p[q] = cam(p[q]); }
+            const int q = c & 16 ? 3 : 2; if (c & 16) { P0.lines++; if (nlow) { const uint32_t a = p[1], b = p[q]; p[q] = whole_line(a, b); p[1] = whole_line(b, a); } if (!webcol) webcol = p[0] & 0xffffff; bbox(p[1]); bbox(p[q]); } if (lift) { const int gone = line_add(p[1], p[q], p[0], c & 16 ? p[2] : p[0]); p[1] = cam(p[1]); p[q] = cam(p[q]); if (gone) memset(p, 0, l * 4); }
         } else if ((c & 0xf8) == 0x68) { if (P0.dots < 80) { const int k = P0.dots; const float y = Y_(p[1]); if (spark[k].x != X_(p[1])) spark[k].v = 0; else if (y >= spark[k].y) spark[k].v += (y - spark[k].y - spark[k].v) * .2f; spark[k].x = X_(p[1]); spark[k].y = y; spark[k].c = p[0]; } P0.dots++; if (lift) dot_add(p[0], p[1]); if (lift) p[1] = cam(p[1]); }        /* a dot: stars and sparks */
-        else if ((c & 0xfc) == 0x64) {
+        else if (lift && ((c & 0xfc) == 0x70 || (c & 0xfc) == 0x78 || ((c & 0xfc) == 0x60 && (p[2] & 0xffff) <= 32 && p[2] >> 16 <= 32))) {      /* a small plain square: bits of an explosion */
+            const int w = c < 0x64 ? p[2] & 0xffff : c < 0x78 ? 8 : 16, h = c < 0x64 ? p[2] >> 16 : w; const int x = X_(p[1]), y = Y_(p[1]); const uint32_t k = p[0] & 0xffffff, f[5] = { k | 0x28000000, XY(x, y), XY(x + w, y), XY(x, y + h), XY(x + w, y + h) }; ray_add(f, 4, 1); p[1] = cam(p[1]);
+            if (c < 0x64) { const int a = lrintf(w * 320 / (bx1 - bx0)), b = lrintf(h * 240 / (by1 - by0)); p[2] = (a < 1 ? 1 : a) | (b < 1 ? 1 : b) << 16; }
+        } else if ((c & 0xfc) == 0x64) {
             const int x = X_(p[1]), y = Y_(p[1]), w = p[3] & 0xffff, h = p[3] >> 16; int hud = 0;
             if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) { hud = 1; if (lift && !life.n) { const uint32_t u = p[2] & 255, v = p[2] >> 8 & 255, cl = p[2] & 0xffff0000u, pg = now_page << 16; const uint32_t q[9] = { 0x2c808080, 0, u | v << 8 | cl, 0, (u + 24) | v << 8 | pg, 0, u | (v + 18) << 8, 0, (u + 24) | (v + 18) << 8 }; static const float at[4][2] = { { 0, 0 }, { 24, 0 }, { 0, 18 }, { 24, 18 } }; sprite_add(&life, q, 4, 2, at, vram); } } else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++; else if (h > 200) { P0.smear = 1; dim(0) = p[0] & 0xffffff; }
             if (hud && lift) { memset(p, 0, l * 4); if (nedge) { nedge--; p[0] = 0x50000000 | webcol; p[1] = cam(edge[nedge][0]); p[2] = webcol; p[3] = cam(edge[nedge][1]); } }

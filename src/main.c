@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.14"
+#define VERSION "0.2.15"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -391,7 +391,8 @@ static void draw_text(void)
 static void events(void);
 #include "phone.h"
 static float uw_(void) { return uw; } static float uh_(void) { return SH / un; } static int phone_play(void) { return P1.digit; }
-static void phone_set(GLuint p) { if (!phone) return; gUniform4f(U(p, "map"), map_[0], map_[1], map_[2], map_[3]); gUniform1f(U(p, "fade"), 0); gUniform1f(U(p, "wheel_on"), n_wheel(2) > 0 || dim(2)); }
+static float feather;      /* 1 while a web is shown: the picture's edge is soft */
+static void phone_set(GLuint p) { if (!phone) return; gUniform4f(U(p, "map"), map_[0], map_[1], map_[2], map_[3]); gUniform1f(U(p, "fade"), feather); gUniform1f(U(p, "wheel_on"), n_wheel(2) > 0 || n_huge(2) > 0 || spr(2).n > 0 || dim(2)); }
 static void phone_asp(GLuint p, float x, float y) { if (phone) { gUniform2f(U(p, "asp"), x, y); gUniform2f(U(p, "mid"), gx(.5f), gy(.5f)); } }
 /* What reaches past the edge of the game's picture: the coloured pattern everywhere, then rays and sparks only outside the picture, since they are in it already */
 static void wheel_draw(int W, int H)
@@ -400,7 +401,7 @@ static void wheel_draw(int W, int H)
     if (dm && lit) { gUseProgram(pr_copy); bind(0, fb[old].t); gUniform2f(U(pr_copy, "flip"), 0, 0); gUniform4f(U(pr_copy, "col"), (dm & 255) / 128.f, (dm >> 8 & 255) / 128.f, (dm >> 16 & 255) / 128.f, 1); quad(); } lit = 1; const float fx = 2 * vsx / W, fy = 2 * vsy / H, fz = 2 * vox / W - 1, fw_ = 2 * voy / H - 1;
     gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]);
     if (m) gDrawArrays(GL_TRIANGLES, 0, m);
-    if (n > m || spr(2).n) { const int x0 = vox * kx + 2, x1 = (vox + 320 * vsx) * kx - 3, y0 = voy * ky + 2, y1 = (voy + 240 * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
+    if (n > m || spr(2).n) { const float ix = feather > 0 ? BX + 1 : 0, iy = feather > 0 ? BY + 1 : 0; const int x0 = (vox + ix * vsx) * kx + 2, x1 = (vox + (320 - ix) * vsx) * kx - 3, y0 = (voy + iy * vsy) * ky + 2, y1 = (voy + (240 - iy) * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
         gEnable(GL_SCISSOR_TEST); for (int i = 0; i < 4; i++) if (r[i][2] > 0 && r[i][3] > 0) { gScissor(r[i][0], r[i][1], r[i][2], r[i][3]); gBlendFunc(GL_ONE, GL_ONE); if (n > m) { gUseProgram(pr_wheel); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]); gDrawArrays(GL_TRIANGLES, m, n - m); } sprites_draw(&spr(2), fx, fy, fz, fw_, 1); } gDisable(GL_SCISSOR_TEST); }
     if (big) { gUseProgram(pr_wheel); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, huge(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &huge(2)[0][2]); gDrawArrays(GL_TRIANGLES, 0, big); }
     gDisableVertexAttribArray(1); gDisable(GL_BLEND);
@@ -410,7 +411,7 @@ static void draw(int stepped)
 {
     static int cur; static float t, hue; int tr = no_trails ? 0 : O[O_TRAILS].v, gl = O[O_GLOW].v, bk = O[O_BACK].v, so = tr && gl ? O[O_SOFT].v : 0; const float soft = so * .1f * ingame; gDisable(GL_BLEND);
     int W, H; SDL_GL_GetDrawableSize(win, &W, &H); static int lw, lh; float cx = .5f, cy = .55f, wx = wave_x, wy = wave_y; const float ax = (float)W / (H ? H : 1), ls = W < H ? W : H;
-    if (phone) { SW = W; SH = H; if (W != lw || H != lh || !fb[0].t) { lw = W; lh = H; const float k = 288 / ls; targets((int)(W * k) & ~3, (int)(H * k) & ~3); view_snap = 1; } view_size(); view(stepped); cx = gx(.5f); cy = gy(.5f); wx = cx; wy = cy; if (stepped) { if (previewing) { memset(n_, 0, sizeof n_); memset(m_, 0, sizeof m_); memset(h_, 0, sizeof h_); memset(dim_, 0, sizeof dim_); for (int i = 0; i < 3; i++) spr_[i].n = 0; } wheel_draw(W, H); } bind(6, fb[F_WHEEL + wheel_now].t); }
+    if (phone) { SW = W; SH = H; if (W != lw || H != lh || !fb[0].t) { lw = W; lh = H; const float k = 288 / ls; targets((int)(W * k) & ~3, (int)(H * k) & ~3); view_snap = 1; } view_size(); view(stepped); cx = gx(.5f); cy = gy(.5f); wx = cx; wy = cy; if (stepped) { if (previewing) { memset(n_, 0, sizeof n_); memset(m_, 0, sizeof m_); memset(h_, 0, sizeof h_); memset(dim_, 0, sizeof dim_); for (int i = 0; i < 3; i++) spr_[i].n = 0; } feather = clampf(feather + (lift ? .1f : -.1f), 0, 1); wheel_draw(W, H); } bind(6, fb[F_WHEEL + wheel_now].t); }
     if (fresh) { bind(0, tex_game); if (!tex_game || tw != fw || th != fh) { tex_game = tex_game ? tex_game : texture(fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame, 1); gTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, fw, fh, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); tw = fw; th = fh; }
         else gTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw, fh, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, frame); fresh = 0; }
     if (stepped) {

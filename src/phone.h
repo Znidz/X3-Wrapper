@@ -140,6 +140,22 @@ static void weave_add(uint32_t c, float x0, float y0, float x1, float y1, uint32
 static struct { int x; float y, v; uint32_t c; } spark[80]; static int n_spark;
 static uint32_t low[24], edge[8][2], webcol; static int nlow, nedge;
 static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) return cut; const float dx = X_(cut) - X_(in), dy = Y_(cut) - Y_(in); float best = 3; uint32_t r = cut; for (int i = 0; i < nlow; i++) { const float ex = X_(low[i]) - X_(in), ey = Y_(low[i]) - Y_(in), off = fabsf(ex * dy - ey * dx) / (sqrtf(dx * dx + dy * dy) + .1f); if (ex * dx + ey * dy > 0 && off < best) { best = off; r = low[i]; } } return r; }
+/* The AI droid is a small pyramid, red at the top, green below and white in the middle, that floats beside the web. We enlarge the web to fill the
+   screen, which can push the droid off the side. So we note where it is, and the next step draw it just far enough over to be seen whole. */
+static struct { float x0, x1, y0, y1, mx, my, dx, dy; int n, seen; } D = { .seen = 99 }; static float see[4] = { 0, 320, 0, 240 };      /* see: the part of the scene that fits on the screen */
+static int droid_hue(uint32_t c) { const int r = c & 255, g = c >> 8 & 255, b = c >> 16 & 255, m = r > g ? r > b ? r : b : g > b ? g : b; if (m < 80) return 0; if (r * 10 > m * 7 && g * 10 > m * 7 && b * 10 > m * 7) return 4; if (b * 2 > m) return 0; return r == m && g * 2 < m ? 1 : g == m && r * 2 < m ? 2 : 0; }
+static void droid(uint32_t *p, int nv)
+{
+    int hues = 0; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < nv; i++) { const int h = droid_hue(p[i * 2]), x = X_(p[1 + i * 2]), y = Y_(p[1 + i * 2]); if (!h) return; hues |= h; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (!(hues & (hues - 1)) || x1 - x0 > 70 || y1 - y0 > 70) return; if (D.seen < 10 && (fabsf((x0 + x1) / 2 - D.mx) > 45 || fabsf((y0 + y1) / 2 - D.my) > 45)) return;      /* all one colour, too big, or not where the droid was */
+    if (!D.n++) { D.x0 = x0; D.x1 = x1; D.y0 = y0; D.y1 = y1; } else { D.x0 = fminf(D.x0, x0); D.x1 = fmaxf(D.x1, x1); D.y0 = fminf(D.y0, y0); D.y1 = fmaxf(D.y1, y1); }
+    if (D.dx || D.dy) for (int i = 0; i < nv; i++) p[1 + i * 2] = XY(X_(p[1 + i * 2]) + D.dx, Y_(p[1 + i * 2]) + D.dy);
+}
+static void droid_step(void)
+{
+    if (D.n && D.x1 - D.x0 < 80 && D.y1 - D.y0 < 80) { D.seen = 0; D.mx = (D.x0 + D.x1) / 2; D.my = (D.y0 + D.y1) / 2; D.dx = D.x0 < see[0] ? see[0] - D.x0 : D.x1 > see[1] ? see[1] - D.x1 : 0; D.dy = D.y0 < see[2] ? see[2] - D.y0 : D.y1 > see[3] ? see[3] - D.y1 : 0; }
+    else if (++D.seen > 10) { D.seen = 99; D.dx = D.dy = 0; } D.n = 0;
+}
 static void prims(uint32_t *d, int n, const uint16_t *vram)
 {
     for (int i = 0; i < n;) {
@@ -147,7 +163,7 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
-            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
+            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && step == 2 && (c & 20) == 16) droid(p, nv); if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
             if (lift && page == 0xb0 && (p[2] >> 8 & 255) >= 128) { letter_add(p, nv, step, vram); memset(p, 0, l * 4); i += l; continue; }      /* a letter of a message */
             if (lift && c & 4 && page != 0xb0 && (c & 0xfc) != 0x3c && !cover) pic_add(p, nv, step, vram);
             if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
@@ -176,7 +192,7 @@ static void wheel_rim(void)
     for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][5]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 12); }
         static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++) memcpy(w[n_wheel(0)++], v[o[i]], sizeof v[0]); }
 }
-static void prims_end(void) { wheel_rim(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+static void prims_end(void) { wheel_rim(); droid_step(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
 static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
@@ -212,6 +228,7 @@ static void view(int stepped)
     const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
     map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
     txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;
+    { const float l = (10 * un - W / 2) / sc, r = (W / 2 - 10 * un) / sc, t = ((in_t + (land ? 10 : 78)) * un - mid_y) / sc, b = (H - (touchy && !land ? 74 : 10) * un - mid_y) / sc, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2; see[0] = cx + l; see[1] = cx + r; see[2] = cy + t; see[3] = cy + b; }
     { static float at; const float web = mid_y + bh * sc * .5f, free_ = H - (touchy ? 74 : 4) * un - web, y = land ? H * .84f : web + clampf(free_ * .36f, 14 * un, 90 * un); at = view_snap || !at ? y : at + (y - at) * .1f; msg_y = clampf(at, 0, H - 26 * un); }
 }
 /* a place in the game's picture (0..1) to a place on the screen (0..1) */

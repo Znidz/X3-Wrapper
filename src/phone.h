@@ -140,21 +140,46 @@ static void weave_add(uint32_t c, float x0, float y0, float x1, float y1, uint32
 static struct { int x; float y, v; uint32_t c; } spark[80]; static int n_spark;
 static uint32_t low[24], edge[8][2], webcol; static int nlow, nedge;
 static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) return cut; const float dx = X_(cut) - X_(in), dy = Y_(cut) - Y_(in); float best = 3; uint32_t r = cut; for (int i = 0; i < nlow; i++) { const float ex = X_(low[i]) - X_(in), ey = Y_(low[i]) - Y_(in), off = fabsf(ex * dy - ey * dx) / (sqrtf(dx * dx + dy * dy) + .1f); if (ex * dx + ey * dy > 0 && off < best) { best = off; r = low[i]; } } return r; }
-/* The AI droid is a small pyramid, red at the top, green below and white in the middle, that floats beside the web. We enlarge the web to fill the
-   screen, which can push the droid off the side. So we note where it is, and the next step draw it just far enough over to be seen whole. */
-static struct { float x0, x1, y0, y1, mx, my, dx, dy; int n, seen; } D = { .seen = 99 }; static float see[4] = { 0, 320, 0, 240 };      /* see: the part of the scene that fits on the screen */
-static int droid_hue(uint32_t c) { const int r = c & 255, g = c >> 8 & 255, b = c >> 16 & 255, m = r > g ? r > b ? r : b : g > b ? g : b; if (m < 80) return 0; if (r * 10 > m * 7 && g * 10 > m * 7 && b * 10 > m * 7) return 4; if (b * 2 > m) return 0; return r == m && g * 2 < m ? 1 : g == m && r * 2 < m ? 2 : 0; }
-static void droid(uint32_t *p, int nv)
+/* Video feedback, as behind GAME OVER: the game draws its last picture again, turned and a little bigger, under the new one. Its copy stops at the edge of its
+   screen. We work out the turn from where the corners go, and main.c does the same to the whole of ours. */
+static struct feed { int any, on, soft, n; double s[11]; float m[6], gain; } feed_[3];     /* any: the game drew something in this step. soft: it drew a picture of its picture, so soften the edge at least. m: new x = m0 x + m1 y + m2, new y = m3 x + m4 y + m5 */
+#define feed(age) feed_[(w0 + 3 - (age)) % 3]
+static int org[2][2] = { { 0, 0 }, { 0, 256 } }, org_at;                       /* where in video memory the game's two pictures are */
+static void org_add(uint32_t w) { const int x = w & 1023, y = w >> 10 & 511; if (x % 64 || (org[0][0] == x && org[0][1] == y) || (org[1][0] == x && org[1][1] == y)) return; org[org_at][0] = x; org[org_at][1] = y; org_at ^= 1; }
+static void feed_add(const uint32_t *p, int nv, int step)
 {
-    int hues = 0; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < nv; i++) { const int h = droid_hue(p[i * 2]), x = X_(p[1 + i * 2]), y = Y_(p[1 + i * 2]); if (!h) return; hues |= h; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    if (!(hues & (hues - 1)) || x1 - x0 > 70 || y1 - y0 > 70) return; if (D.seen < 10 && (fabsf((x0 + x1) / 2 - D.mx) > 45 || fabsf((y0 + y1) / 2 - D.my) > 45)) return;      /* all one colour, too big, or not where the droid was */
-    if (!D.n++) { D.x0 = x0; D.x1 = x1; D.y0 = y0; D.y1 = y1; } else { D.x0 = fminf(D.x0, x0); D.x1 = fmaxf(D.x1, x1); D.y0 = fminf(D.y0, y0); D.y1 = fmaxf(D.y1, y1); }
-    if (D.dx || D.dy) for (int i = 0; i < nv; i++) p[1 + i * 2] = XY(X_(p[1 + i * 2]) + D.dx, Y_(p[1 + i * 2]) + D.dy);
+    struct feed *f = &feed(0); f->soft = 1; const uint32_t page = p[2 + step] >> 16; const int px = (page & 15) * 64, py = (page >> 4 & 1) * 256; int mx = 0, my = 0, k; float s[4][2];
+    for (int i = 0; i < nv; i++) { s[i][0] = px + (p[2 + i * step] & 255); s[i][1] = py + (p[2 + i * step] >> 8 & 255); mx += s[i][0]; my += s[i][1]; } mx /= nv; my /= nv;
+    for (k = 0; k < 2 && !(mx >= org[k][0] && mx < org[k][0] + 320 && my >= org[k][1] && my < org[k][1] + 240); k++) {} if (k == 2) return;      /* not from one of the pictures */
+    static const float F_[4] = { .5f, 1, 0, .25f }; float g = 0; for (int i = 0; i < nv; i++) { const uint32_t c = p[0] >> 24 & 1 ? 0x808080 : p[step == 3 ? i * 3 : 0]; g += ((c & 255) + (c >> 8 & 255) + (c >> 16 & 255)) / 384.f / nv; } if (p[0] >> 25 & 1) g *= F_[page >> 5 & 3];
+    for (int i = 0; i < nv; i++) { const double x = s[i][0] - org[k][0], y = s[i][1] - org[k][1], a = X_(p[1 + i * step]), b = Y_(p[1 + i * step]); const double v[11] = { x * x, x * y, y * y, x, y, a * x, a * y, a, b * x, b * y, b }; for (int q = 0; q < 11; q++) f->s[q] += v[q]; } f->n += nv; f->gain += g * nv;
 }
-static void droid_step(void)
+static void feed_step(void)                                                   /* the turn that fits all the corners best */
 {
-    if (D.n && D.x1 - D.x0 < 80 && D.y1 - D.y0 < 80) { D.seen = 0; D.mx = (D.x0 + D.x1) / 2; D.my = (D.y0 + D.y1) / 2; D.dx = D.x0 < see[0] ? see[0] - D.x0 : D.x1 > see[1] ? see[1] - D.x1 : 0; D.dy = D.y0 < see[2] ? see[2] - D.y0 : D.y1 > see[3] ? see[3] - D.y1 : 0; }
-    else if (++D.seen > 10) { D.seen = 99; D.dx = D.dy = 0; } D.n = 0;
+    struct feed *f = &feed(0); if (f->n < 4) return; const double n = f->n, *s = f->s, xm = s[3] / n, ym = s[4] / n, xx = s[0] / n - xm * xm, xy = s[1] / n - xm * ym, yy = s[2] / n - ym * ym, det = xx * yy - xy * xy; if (xx < 1600 || yy < 900 || det < .2 * xx * yy) return;
+    for (int k = 0; k < 2; k++) { const double *t = s + 5 + k * 3, am = t[2] / n, ax = t[0] / n - am * xm, ay = t[1] / n - am * ym; float *m = f->m + k * 3; m[0] = (ax * yy - ay * xy) / det; m[1] = (ay * xx - ax * xy) / det; m[2] = am - m[0] * xm - m[1] * ym; }
+    const float size = f->m[0] * f->m[4] - f->m[1] * f->m[3]; f->gain = clampf(f->gain / n, 0, .985f); f->on = size > .4f && size < 2.5f && f->gain > .2f;
+}
+/* The warp triangles you have collected: small pyramids, red at the top, green below and white in the middle. The game shows them at the top right of its
+   own picture, which our enlarging pushes into the web's space or off the screen. So we take them out, and draw them up by the score. */
+#define WARPS (48 * 3)
+static struct { float v[2][WARPS][5]; int n[2], now, gone; } warp = { .gone = 99 };      /* being collected; the last whole set */
+static int warp_hue(uint32_t c) { const int r = c & 255, g = c >> 8 & 255, b = c >> 16 & 255, m = r > g ? r > b ? r : b : g > b ? g : b; if (m < 80) return 0; if (r * 10 > m * 7 && g * 10 > m * 7 && b * 10 > m * 7) return 4; if (b * 2 > m) return 0; return r == m && g * 2 < m ? 1 : g == m && r * 2 < m ? 2 : 0; }
+static int warp_add(const uint32_t *p, int nv)                                /* 1 = it is part of one */
+{
+    int hues = 0; for (int i = 0; i < nv; i++) { const int h = warp_hue(p[i * 2]), x = X_(p[1 + i * 2]), y = Y_(p[1 + i * 2]); if (!h || x < 170 || x > 340 || y < 0 || y > 90) return 0; hues |= h; for (int k = 0; k < i; k++) if (abs(x - X_(p[1 + k * 2])) > 60 || abs(y - Y_(p[1 + k * 2])) > 60) return 0; }
+    static const int o[6] = { 0, 1, 2, 1, 3, 2 }; int *n = &warp.n[warp.now]; const int m = nv == 4 ? 6 : 3; if (!(hues & (hues - 1)) || *n + m > WARPS) return 0;
+    for (int i = 0; i < m; i++) { float *q = warp.v[warp.now][(*n)++]; const uint32_t c = p[o[i] * 2], w = p[1 + o[i] * 2]; q[0] = X_(w); q[1] = Y_(w); for (int k = 0; k < 3; k++) q[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1;
+}
+static void warp_step(void) { if (warp.n[warp.now]) { warp.now ^= 1; warp.gone = 0; } else warp.gone++; warp.n[warp.now] = 0; }
+/* x, y: the top corner, in units; the right one if right = 1. h: how high */
+static int SW, SH; static float un;
+static void warp_draw(float x, float y, float h, int right)
+{
+    const int w = warp.now ^ 1, n = warp.n[w]; if (!n || warp.gone > 4) return; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < n; i++) { const float *q = warp.v[w][i]; x0 = fminf(x0, q[0]); x1 = fmaxf(x1, q[0]); y0 = fminf(y0, q[1]); y1 = fmaxf(y1, q[1]); }
+    static float tall = 1; tall += (fmaxf(y1 - y0, 8) - tall) * (tall < 2 ? 1 : .05f); const float k = h / tall * un, l = x * un - (right ? x1 : x0) * k, t = y * un - y0 * k;      /* an even size, though they turn */
+    gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * k / SW, -2 * k / SH, 2 * l / SW - 1, 1 - 2 * t / SH); gDisable(GL_BLEND); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, warp.v[w]); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &warp.v[w][0][2]); gDrawArrays(GL_TRIANGLES, 0, n);
+    gDisableVertexAttribArray(1); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 static void prims(uint32_t *d, int n, const uint16_t *vram)
 {
@@ -163,9 +188,10 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
-            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && step == 2 && (c & 20) == 16) droid(p, nv); if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
+            const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && step == 2 && (c & 20) == 16 && warp_add(p, nv)) { memset(p, 0, l * 4); i += l; continue; } if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
             if (lift && page == 0xb0 && (p[2] >> 8 & 255) >= 128) { letter_add(p, nv, step, vram); memset(p, 0, l * 4); i += l; continue; }      /* a letter of a message */
             if (lift && c & 4 && page != 0xb0 && (c & 0xfc) != 0x3c && !cover) pic_add(p, nv, step, vram);
+            if (!lift && c & 4 && (page >> 7 & 3) == 2) feed_add(p, nv, step);
             if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
             if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
             else if (lift && !cover) for (int k = 0; k < nv; k++) p[1 + k * step] = cam(p[1 + k * step]);
@@ -180,11 +206,11 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
             if (h == 18 && y == 16 && w == 16) { hud = 1; if (x == 24) P0.digit = 1; } else if (h == 18 && y == 40 && w == 24) { hud = 1; if (lift && !life.n) { const uint32_t u = p[2] & 255, v = p[2] >> 8 & 255, cl = p[2] & 0xffff0000u, pg = now_page << 16; const uint32_t q[9] = { 0x2c808080, 0, u | v << 8 | cl, 0, (u + 24) | v << 8 | pg, 0, u | (v + 18) << 8, 0, (u + 24) | (v + 18) << 8 }; static const float at[4][2] = { { 0, 0 }, { 24, 0 }, { 0, 18 }, { 24, 18 } }; sprite_add(&life, q, 4, 2, at, vram); } } else if (w == 255 && h == 42) { P0.paused = 1; hud = 1; } else if (w < 40) P0.words++; else if (h > 200) { P0.smear = 1; dim(0) = p[0] & 0xffffff; }
             if (hud && lift) { memset(p, 0, l * 4); if (nedge) { nedge--; p[0] = 0x50000000 | webcol; p[1] = cam(edge[nedge][0]); p[2] = webcol; p[3] = cam(edge[nedge][1]); } }
         }
-        if (c == 0xe1) now_page = p[0] & 0x1ff;
+        if (c == 0xe1) now_page = p[0] & 0x1ff; if (c == 0xe3) org_add(p[0]); if (c >= 0x20 && c < 0x80) feed(0).any = 1;
         i += l;
     }
 }
-static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; n_wheel(0) = n_mesh(0) = n_huge(0) = spr(0).n = 0; if (P1.digit) life.n = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
+static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; memset(&feed(0), 0, sizeof feed(0)); n_wheel(0) = n_mesh(0) = n_huge(0) = spr(0).n = 0; if (P1.digit) life.n = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
 /* On a very tall phone the wheel can just miss the corners, so we give its rim (the last 16 of 256 panels) one more ring, shading back inwards */
 static void wheel_rim(void)
 {
@@ -192,7 +218,7 @@ static void wheel_rim(void)
     for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][5]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 12); }
         static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++) memcpy(w[n_wheel(0)++], v[o[i]], sizeof v[0]); }
 }
-static void prims_end(void) { wheel_rim(); droid_step(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+static void prims_end(void) { wheel_rim(); feed_step(); warp_step(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
 static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
@@ -228,7 +254,6 @@ static void view(int stepped)
     const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
     map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
     txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;
-    { const float l = (10 * un - W / 2) / sc, r = (W / 2 - 10 * un) / sc, t = ((in_t + (land ? 10 : 78)) * un - mid_y) / sc, b = (H - (touchy && !land ? 74 : 10) * un - mid_y) / sc, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2; see[0] = cx + l; see[1] = cx + r; see[2] = cy + t; see[3] = cy + b; }
     { static float at; const float web = mid_y + bh * sc * .5f, free_ = H - (touchy ? 74 : 4) * un - web, y = land ? H * .84f : web + clampf(free_ * .36f, 14 * un, 90 * un); at = view_snap || !at ? y : at + (y - at) * .1f; msg_y = clampf(at, 0, H - 26 * un); }
 }
 /* a place in the game's picture (0..1) to a place on the screen (0..1) */
@@ -376,7 +401,7 @@ static void phone_hud(void)
     if (play) {
         snprintf(s, sizeof s, "%ld", score); textz(x + 1, y + 1, 1.9f, s); text_out(0, 0, 0, .7f); textz(x, y, 1.9f, s); text_out(1, 1, 1, .95f);
         if (life.n) { const float k = 1.25f * un, ax = 2 * k / SW, ay = -2 * k / SH; for (int i = 0; i < lives && i < 8; i++) sprites_draw(&life, ax, ay, 2 * (x - 1 + i * 30) * un / SW - 1, 1 - 2 * (y + 36) * un / SH, 1); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); }      /* a claw for each life */
-        snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f);
+        snprintf(s, sizeof s, "LEVEL %d", level + 1); if (land) textz(x, y + 62, 1, s); else textz(uw - 76 - strlen(s) * 10, y + 8, 1, s); text_out(.5f, .85f, 1, .8f); if (land) warp_draw(x + strlen(s) * 10 + 14, y + 58, 26, 0); else warp_draw(uw - 76, y + 32, 28, 1);
         if (!flippad()) { button_draw(&b_auto, O[O_AUTO].v ? "AUTO ON" : "AUTO", O[O_AUTO].v, .3f, 1, .5f); button_draw(&b_zap, "ZAP", hold_zap > 0, 1, .55f, .2f); if (r16(A_ZAP) <= 0) { box(b_zap.x, b_zap.y, b_zap.w, b_zap.h, 0, 0, 0, .5f); } }
         if (!steered && toast_t <= 0 && !O[O_STEER].v && !flippad() && !P1.paused) { centre(uw / 2, uh - (land ? 40 : 108), 1, "Slide your thumb to steer"); text_out(1, 1, 1, .8f); }
         if (P1.paused) { centre(uw / 2, uh / 2 - 30, 3, "PAUSED"); text_out(.4f, 1, .4f, 1); if (!flippad()) { centre(uw / 2, uh / 2 + 36, 1, "Tap to go on"); text_out(1, 1, 1, .9f); } }

@@ -49,20 +49,20 @@ jobs:
           profile: pixel_6
           script: bash android/try.sh
       - name: The phone version alone (64-bit ARM)
-        run: ABIS=arm64-v8a VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh; unzip -l build/X3-Wrapper.apk | grep -iE '\.(bin|cue|chd|iso|7z|state|srm)$' && exit 1 || true
+        run: ABIS=arm64-v8a VERSION_CODE=$((GITHUB_RUN_NUMBER + 10)) bash android/build.sh; unzip -l build/Tx3.apk | grep -iE '\.(bin|cue|chd|iso|7z|state|srm)$' && exit 1 || true
       - uses: actions/upload-artifact@v4
         with:
-          name: X3-Wrapper-apk
-          path: build/X3-Wrapper.apk
+          name: Tx3-apk
+          path: build/Tx3.apk
           if-no-files-found: error
       - name: The handheld version, if this version of it is not out yet
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          V=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/main.c); unzip -p download/X3-Wrapper-R36S.zip '*/x3wrapper' > /tmp/x3w; grep -aq "X3 Wrapper $V" /tmp/x3w || { echo "download/ holds another version: nothing to do"; exit 0; }
+          V=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/main.c); unzip -p download/Tx3-R36S.zip '*/x3wrapper' > /tmp/x3w; grep -aq "Tx3 $V" /tmp/x3w || { echo "download/ holds another version: nothing to do"; exit 0; }
           gh release view "v$V" > /dev/null 2>&1 && { echo "v$V is out already"; exit 0; }
-          gh release create "v$V" download/X3-Wrapper-R36S.zip --latest --target "$GITHUB_SHA" --title "X3 Wrapper $V for the R36S" --notes-file docs/release-notes.md
+          gh release create "v$V" download/Tx3-R36S.zip --latest --target "$GITHUB_SHA" --title "Tx3 $V for the R36S" --notes-file docs/release-notes.md
       - name: Put it on the Releases page
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/android'
         env:
@@ -70,7 +70,7 @@ jobs:
         run: |
           V=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' src/main.c)
           gh release delete android --cleanup-tag --yes || true
-          gh release create android build/X3-Wrapper.apk --prerelease --target "$GITHUB_SHA" --title "X3 Wrapper for Android $V (test version)" --notes "Android 7 or later, 64-bit ARM (nearly every phone since 2017). Slide your thumb to steer, touch to fire, tap twice quickly to jump. Tilt steering is in the menu.
+          gh release create android build/Tx3.apk --prerelease --target "$GITHUB_SHA" --title "Tx3 for Android $V (test version)" --notes "Android 7 or later, 64-bit ARM (nearly every phone since 2017). Slide your thumb to steer, touch to fire, tap twice quickly to jump. Tilt steering is in the menu.
 
           No game is included: the app asks for your own disc image of the American Tempest X3 (.chd, .7z, .zip, or .bin with .cue). How to play is in the [README](https://github.com/${GITHUB_REPOSITORY}/tree/${GITHUB_SHA}#android).
 

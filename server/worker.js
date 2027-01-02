@@ -1,5 +1,5 @@
 /*
- * worker.js - the leaderboard of Tempest X: scores sent by X3 Wrapper, and a page to look at them. A Cloudflare Worker with a D1 database (README.md).
+ * worker.js - the leaderboard of Tempest X: scores sent by Tx3, and a page to look at them. A Cloudflare Worker with a D1 database (README.md).
  * It is the leaderboard of Retro Console Pinball Lounge, made over for one game.
  *
  *   GET  /?t=SPAN             the page: the best of today, this week, this month or all time
@@ -97,14 +97,14 @@ tr:nth-child(1) td:nth-child(2){color:#ff5cf0;text-shadow:0 0 12px #f0f}
 input{width:100%;font:inherit;font-size:1.2rem;padding:10px;background:#03030f;color:#fff;border:1px solid #4a5aa5;border-radius:8px;text-transform:uppercase}
 button{margin-top:14px;width:100%;font:inherit;font-weight:700;padding:13px;border:0;border-radius:8px;background:#4dff99;color:#00190c;cursor:pointer}
 footer{margin-top:28px;font-size:.85rem}
-</style></head><body><main>${body}<footer><a href="https://github.com/Znidz/X3-Wrapper">Get X3 Wrapper</a></footer></main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+</style></head><body><main>${body}<footer><a href="https://github.com/Znidz/X3-Wrapper">Get Tx3</a></footer></main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "referrer-policy": "no-referrer" } });
-const wrong = (text) => PAGE("X3 Wrapper scores", `<h1>X3 WRAPPER</h1><p>${esc(text)}.</p><p><a href="/">The leaderboard</a></p>`, 400);
+const wrong = (text) => PAGE("Tx3 scores", `<h1>Tx3</h1><p>${esc(text)}.</p><p><a href="/">The leaderboard</a></p>`, 400);
 
 /* The board of a span; none asked for: the shortest that has a score */
 async function home(db, asked) {
   const b = await boards(db), t = Object.hasOwn(SPANS, asked ?? "") ? asked : Object.keys(SPANS).find((k) => b[k].length) ?? "all";
-  return PAGE("X3 Wrapper: the leaderboard", `<h1>TEMPEST X: TOP SCORES</h1><p>Sent by players of X3 Wrapper. Set a nickname in its menu to be here.</p><nav>` +
+  return PAGE("Tx3: the leaderboard", `<h1>TEMPEST X: TOP SCORES</h1><p>Sent by players of Tx3. Set a nickname in its menu to be here.</p><nav>` +
     Object.entries(SPANS).map(([k, v]) => `<a href="/?t=${k}"${k === t ? ' aria-current="page"' : ""}>${v}</a>`).join("") + `</nav>` +
     (b[t].length ? `<table><thead><tr><th></th><th>Name</th><th>Score</th><th>Level</th></tr></thead><tbody>` + b[t].map((r, i) =>
       `<tr><td>${i + 1}</td><td>${esc(r.name)}</td><td>${r.score.toLocaleString("en-GB")}</td><td>${r.level}</td></tr>`).join("") + `</tbody></table>` : `<p class="none">No scores yet.</p>`));

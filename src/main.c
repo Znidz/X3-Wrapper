@@ -1,4 +1,4 @@
-/* X3 Wrapper. GPL-3.0-or-later.
+/* Tx3. GPL-3.0-or-later.
  *
  * Runs Tempest X3 (your own disc) in the PCSX-ReARMed emulator and draws new effects over it.
  *
@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.19"
+#define VERSION "0.2.20"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -294,7 +294,7 @@ static int gl_init(void)
     SDL_SetHint("SDL_OPENGL_ES_DRIVER", "1");                    /* handhelds have GLES, not desktop OpenGL */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0); SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     int ww = 640, wh = 480; if (getenv("X3_PHONE")) sscanf(getenv("X3_PHONE"), "%dx%d", &ww, &wh);
-    win = SDL_CreateWindow("X3 Wrapper", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | (phone ? SDL_WINDOW_RESIZABLE : 0) | (getenv("X3_WINDOW") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
+    win = SDL_CreateWindow("Tx3", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | (phone ? SDL_WINDOW_RESIZABLE : 0) | (getenv("X3_WINDOW") ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
     if (!win || !(ctx = SDL_GL_CreateContext(win))) { printf("graphics: %s\n", SDL_GetError()); return 0; }
 #define X(r,n,a) if (!(g##n = (void *)SDL_GL_GetProcAddress("gl" #n))) { printf("graphics: no gl" #n "\n"); return 0; }
     GLF(X)
@@ -386,7 +386,7 @@ static void draw_text(void)
     if (menu && over) over_draw();
     else if (menu) {
         const float py = 10 + (previewing ? 268 * clampf(menu_low * 1.05f, 0, 1) : 0), y0 = previewing ? py + 12 : 46; box(60, py, 520, 470 - py, .01f, .01f, .06f, .86f); box(60, py, 520, 3, .2f, 1, .5f, 1);
-        if (previewing) goto rows; text(80, 18, "X3 WRAPPER " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
+        if (previewing) goto rows; text(80, 18, "Tx3 " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
         rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
         for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
             text(80, y, i < O_N ? O[i].name : extra[i - O_N]);
@@ -591,7 +591,7 @@ static int skip_films(int f)
     if (skipping <= 0) { auto_on = 0; view_snap = 1; if (!phone) say("SELECT for the menu"); }
     SDL_GL_GetDrawableSize(win, &SW, &SH); if (phone) { view_size(); vw = uw; vh = SH / un; } else { vw = 640; vh = 480; } const float x = vw / 2, y = phone ? uh * .42f : 200, z = phone ? 2.4f : 2;
     gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, SW, SH); gClearColor(0, 0, .03f, 1); gClear(GL_COLOR_BUFFER_BIT); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    centre(x, y, z, "X3 WRAPPER"); text_out(.3f, 1, .6f, 1); const float w = 200, k = clampf(1 - (skipping - 1640) / 760.f, 0, 1); box(x - w / 2, y + 70, w, 4, 1, 1, 1, .15f); box(x - w / 2, y + 70, started ? w : w * k, 4, .3f, .8f, 1, .9f); gDisable(GL_BLEND); return n;
+    centre(x, y, z, "Tx3"); text_out(.3f, 1, .6f, 1); const float w = 200, k = clampf(1 - (skipping - 1640) / 760.f, 0, 1); box(x - w / 2, y + 70, w, 4, 1, 1, 1, .15f); box(x - w / 2, y + 70, started ? w : w * k, 4, .3f, .8f, 1, .9f); gDisable(GL_BLEND); return n;
 }
 /* The game on a processor core of its own. On an R36S, showing a picture means waiting some 11 ms for the graphics chip and for the screen's
    picture to be turned round. So the next step of the game runs during that wait, and only then: the rest of the program never works on the
@@ -606,7 +606,7 @@ static void worker_wait(void) { if (W.busy) { SDL_SemWait(W.done); W.busy = 0; }
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    setvbuf(stdout, 0, _IOLBF, 0); printf("X3 Wrapper " VERSION "\n");
+    setvbuf(stdout, 0, _IOLBF, 0); printf("Tx3 " VERSION "\n");
 #ifdef __ANDROID__
     phone = 1; O[O_SHARP].v = 1; SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0"); SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1"); SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     phone_files(); O[O_FPS].v = 0;

@@ -1,4 +1,4 @@
-# Three libraries: SDL2 (window, touch, sound), retro (the emulator) and main (X3 Wrapper itself). android/build.sh sets X3_ROOT and X3_DEPS.
+# Three libraries: SDL2 (window, touch, sound), retro (the emulator) and main (Tx3 itself). android/build.sh sets X3_ROOT and X3_DEPS.
 include $(X3_DEPS)/SDL2/Android.mk
 include $(X3_DEPS)/pcsx_rearmed/jni/Android.mk
 

@@ -7,7 +7,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
-    <application android:label="X3 Wrapper" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:allowBackup="false" android:extractNativeLibs="true" android:isGame="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:hardwareAccelerated="true">
+    <application android:label="Tx3" android:icon="@mipmap/ic_launcher" android:hasCode="true" android:allowBackup="false" android:extractNativeLibs="true" android:isGame="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen" android:hardwareAccelerated="true">
         <activity android:name=".X3Activity" android:exported="true" android:launchMode="singleInstance" android:screenOrientation="portrait" android:preferMinimalPostProcessing="true"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
             <intent-filter>

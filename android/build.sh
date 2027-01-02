@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds build/X3-Wrapper.apk. Needs the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME), a JDK, git and curl. No Gradle.
+# Builds build/Tx3.apk. Needs the Android SDK and NDK (ANDROID_HOME, ANDROID_NDK_HOME), a JDK, git and curl. No Gradle.
 #   ABIS="arm64-v8a x86_64"     also the x86_64 libraries, for the emulator on a PC
 #   DEBUG=1                     lets adb put files into the app's own folder (android/try.sh)
 #   KEYSTORE_FILE, KEYSTORE_PASS, KEYSTORE_ALIAS     the signing key; without them a throwaway one is made
@@ -28,6 +28,6 @@ VERSION=$(sed -n 's/^#define VERSION "\(.*\)"/\1/p' "$ROOT/src/main.c"); sed "s/
 rm -f "$OUT/un.apk" "$OUT/al.apk"; "$BT/aapt" package -f ${DEBUG:+--debug-mode} -M "$OUT/AndroidManifest.xml" -S "$ROOT/android/res" -A "$OUT/assets" -I "$JAR" -F "$OUT/un.apk"
 (cd "$OUT/dex" && "$BT/aapt" add "$OUT/un.apk" classes.dex > /dev/null); (cd "$OUT" && for a in $ABIS; do for l in SDL2 retro main; do "$BT/aapt" add un.apk lib/$a/lib$l.so > /dev/null; done; done)
 "$BT/zipalign" -f -p 4 "$OUT/un.apk" "$OUT/al.apk"
-if [ -z "$KEYSTORE_FILE" ]; then KEYSTORE_FILE=$OUT/throwaway.keystore; KEYSTORE_PASS=throwaway; echo "signing with a throwaway key"; [ -f "$KEYSTORE_FILE" ] || keytool -genkeypair -keystore "$KEYSTORE_FILE" -storepass throwaway -keypass throwaway -alias x3 -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=X3 Wrapper" 2> /dev/null; fi
-export KEYSTORE_PASS; "$BT/apksigner" sign --ks "$KEYSTORE_FILE" --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS ${KEYSTORE_ALIAS:+--ks-key-alias "$KEYSTORE_ALIAS"} --out "$ROOT/build/X3-Wrapper.apk" "$OUT/al.apk"
-"$BT/apksigner" verify --print-certs "$ROOT/build/X3-Wrapper.apk" | grep -E "certificate (DN|SHA-256)"; ls -la "$ROOT/build/X3-Wrapper.apk"
+if [ -z "$KEYSTORE_FILE" ]; then KEYSTORE_FILE=$OUT/throwaway.keystore; KEYSTORE_PASS=throwaway; echo "signing with a throwaway key"; [ -f "$KEYSTORE_FILE" ] || keytool -genkeypair -keystore "$KEYSTORE_FILE" -storepass throwaway -keypass throwaway -alias x3 -keyalg RSA -keysize 2048 -validity 20000 -dname "CN=Tx3" 2> /dev/null; fi
+export KEYSTORE_PASS; "$BT/apksigner" sign --ks "$KEYSTORE_FILE" --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS ${KEYSTORE_ALIAS:+--ks-key-alias "$KEYSTORE_ALIAS"} --out "$ROOT/build/Tx3.apk" "$OUT/al.apk"
+"$BT/apksigner" verify --print-certs "$ROOT/build/Tx3.apk" | grep -E "certificate (DN|SHA-256)"; ls -la "$ROOT/build/Tx3.apk"

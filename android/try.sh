@@ -14,7 +14,7 @@ PY
 python3 tools/testdisc.py /tmp/testdisc; (cd /tmp && zip -q testdisc.zip testdisc.bin testdisc.cue); adb push /tmp/testdisc.zip /sdcard/Download/ > /dev/null; adb shell content call --method scan_volume --uri content://media --arg external_primary > /dev/null 2>&1
 adb shell settings put secure immersive_mode_confirmations confirmed
 for A in x86_64 arm64-v8a; do
-  adb uninstall $P > /dev/null 2>&1; adb install --abi $A build/X3-Wrapper.apk || { echo "$A does not install"; BAD=1; continue; }
+  adb uninstall $P > /dev/null 2>&1; adb install --abi $A build/Tx3.apk || { echo "$A does not install"; BAD=1; continue; }
   T=20 adb logcat -c || echo "$A: clearing the log got stuck"
   for t in 1 2 3; do T=40 adb shell am start -W -n $P/.X3Activity > /tmp/start.txt 2>&1; R=$?; grep -E "Status|TotalTime" /tmp/start.txt && break                      # now and then the emulator hangs here
     echo "$A: the start got stuck ($R), try $t"; T=20 adb shell "pidof $P; dumpsys activity activities | grep -E 'mResumed|topResumed|mCurrentFocus' | head -5" | cut -c1-200; T=20 adb logcat -d -t 400 | grep -E "x3wrapper|SDL|X3|ANR|Watchdog|FATAL" | tail -25 | cut -c1-200

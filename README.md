@@ -1,8 +1,10 @@
-# X3 Wrapper
+# Tx3
+
+*Called X3 Wrapper until version 0.2.19.*
 
 Runs the PlayStation game Tempest X3 on the R36S and similar handhelds, and adds new effects, proper stick control and a soundtrack that writes itself as you play.
 
-![X3 Wrapper](docs/preview.png)
+![Tx3](docs/preview.png)
 
 You need your own disc image of the **American** version (SLUS-00283). No game data is included.
 
@@ -19,8 +21,8 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 
 ## Install
 
-1. Download [X3-Wrapper-R36S.zip](download/X3-Wrapper-R36S.zip) and unzip it.
-2. Copy `X3 Wrapper.sh` and the `x3wrapper` folder into `roms/ports`.
+1. Download [Tx3-R36S.zip](download/Tx3-R36S.zip) and unzip it.
+2. Copy `Tx3.sh` and the `x3wrapper` folder into `roms/ports`.
 3. Put your disc image (`.chd`, or `.bin` and `.cue`) in `x3wrapper/game` or `roms/psx`.
 4. Refresh the game list and start it from Ports.
 
@@ -56,7 +58,7 @@ If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.
 
 ![The phone version: the web fills an upright screen](docs/android.jpg)
 
-A test version for phones: Android 7 or later, 64-bit ARM. Download `X3-Wrapper.apk` from the [Android release](https://github.com/Znidz/X3-Wrapper/releases/tag/android) and open it on the phone. It asks for your disc image the first time: `.chd`, `.7z`, `.zip`, or `.bin` with its `.cue`.
+A test version for phones: Android 7 or later, 64-bit ARM. Download `Tx3.apk` from the [Android release](https://github.com/Znidz/X3-Wrapper/releases/tag/android) and open it on the phone. It asks for your disc image the first time: `.chd`, `.7z`, `.zip`, or `.bin` with its `.cue`.
 
 | On the phone | What it does |
 |---|---|

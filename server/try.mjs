@@ -34,6 +34,7 @@ if (process.argv[2]) {
   assert.doesNotMatch(await (await ask("/boards?n=bob")).text(), /BOB/); assert.doesNotMatch(await (await ask("/?d=r36s")).text(), /ANN/);
   assert.equal((await ask("/add?n=<b>&s=1&l=1&k=x")).status, 400);
   for (let i = 0; i < 120; i++) await send(`P${i}`, String(40000 + i), "3"); assert.equal(sql.prepare("SELECT count(*) c FROM scores WHERE device = 'android' AND span = 'all'").get().c, 100);      // the best hundred
+  assert.match(await (await send("DRIBBLY MINOTAUR", "70000", "9")).text(), /^1 /); assert.match(await (await ask("/boards?n=dribbly+minotaur")).text(), /DRIBBLY MINOTAUR\t70000/);
   let last; for (let i = 0; i < 150; i++) last = await send("LATE", "60000", "3"); assert.equal(last.status, 429);
   console.log("the server is fine");
 }

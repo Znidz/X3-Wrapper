@@ -140,12 +140,12 @@ public class X3Activity extends SDLActivity {
             try {
                 final android.widget.EditText e = new android.widget.EditText(me); e.setSingleLine(true);
                 e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); e.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(10), new android.text.InputFilter.AllCaps() });
+                e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); e.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(16), new android.text.InputFilter.AllCaps() });
                 e.setText(now); e.setSelection(e.getText().length());
                 int m = (int) (20 * me.getResources().getDisplayMetrics().density); android.widget.FrameLayout box = new android.widget.FrameLayout(me); box.setPadding(m, 0, m, 0); box.addView(e);
                 new android.app.AlertDialog.Builder(me, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Your nickname")
-                    .setMessage("Up to 10 characters. It is sent with your Tempest X scores, and everyone can see it on the leaderboard. Leave it empty to send nothing.")
-                    .setView(box).setPositiveButton("Save", (d, w) -> nativeNick(e.getText().toString())).setNegativeButton("Cancel", null).show();
+                    .setMessage("Up to 16 characters. Everyone can see it on the leaderboard.")
+                    .setView(box).setPositiveButton("OK", (d, w) -> nativeNick(e.getText().toString())).setNegativeButton("Cancel", null).show();
             } catch (Exception x) { }
         });
     }

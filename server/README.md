@@ -2,7 +2,7 @@
 
 `worker.js` is a Cloudflare Worker (free plan) with a D1 database, at <https://x3-scores.stdenys.workers.dev>. The app's side of it is `src/board.h`. Both are made over from Retro Console Pinball Lounge.
 
-**What is kept:** a name (chosen by the player, 10 characters), the score, the level, when it came, and whether from Android or a handheld. No address, no account, nothing about the phone. Android and the R36S (with the handhelds like it) have boards of their own. On each, the best score of a name today, this week, this month and of all time, and the best hundred of each. The day is London's; the week starts on Monday; a score counts when it arrives.
+**What is kept:** a name (chosen by the player, 16 characters), the score, the level, when it came, and whether from Android or a handheld. No address, no account, nothing about the phone. Android and the R36S (with the handhelds like it) have boards of their own. On each, the best score of a name today, this week, this month and of all time, and the best hundred of each. The day is London's; the week starts on Monday; a score counts when it arrives.
 
 **What it does not do:** prove that a score was played. The app's code is public, so its check (`k`) only stops slips and idle changes. False scores are taken out by hand.
 

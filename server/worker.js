@@ -27,8 +27,8 @@ const DEVICES = { android: "Android", r36s: "R36S" };      /* r36s: and the hand
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const say = (s, status = 200) => new Response(s, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 
-/* A name as the boards have it: capitals, digits, a few signs, 10 at most; "" if nothing is left */
-export const clean = (n) => String(n ?? "").toUpperCase().replace(/[^A-Z0-9 .!-]/g, "").replace(/ +/g, " ").trim().slice(0, 10).trim();
+/* A name as the boards have it: capitals, digits, a few signs, 16 at most; "" if nothing is left */
+export const clean = (n) => String(n ?? "").toUpperCase().replace(/[^A-Z0-9 .!-]/g, "").replace(/ +/g, " ").trim().slice(0, 16).trim();
 
 /* the check of a score: FNV-1a, as score_check in the app (src/board.h) */
 export function check(n, s, l) {
@@ -123,8 +123,8 @@ function add(p) {
   const v = read(p, false);
   if (typeof v === "string") return wrong(v);
   return PAGE("Send your score", `<h1>TEMPEST X</h1><p>Send this score to the R36S leaderboard?</p>
-<form method="post" action="/score"><p class="big">${v.s.toLocaleString("en-GB")}</p><p class="lv">Level ${v.l}</p><label for="n">Name, up to 10 characters. Everyone can see it.</label>
-<input id="n" name="n" maxlength="10" required autocomplete="off" value="${esc(v.n)}"><input type="hidden" name="m" value="${esc(v.n)}">
+<form method="post" action="/score"><p class="big">${v.s.toLocaleString("en-GB")}</p><p class="lv">Level ${v.l}</p><label for="n">Name, up to 16 characters. Everyone can see it.</label>
+<input id="n" name="n" maxlength="16" required autocomplete="off" value="${esc(v.n)}"><input type="hidden" name="m" value="${esc(v.n)}">
 <input type="hidden" name="s" value="${v.s}"><input type="hidden" name="l" value="${v.l}"><input type="hidden" name="k" value="${esc(p.get("k"))}"><input type="hidden" name="page" value="1"><button>SEND</button></form>`);
 }
 

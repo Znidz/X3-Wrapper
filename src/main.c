@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.20"
+#define VERSION "0.2.21"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -620,13 +620,14 @@ int main(int argc, char **argv)
     char game[600]; if (phone) while (!quit && !find_game(game, sizeof game)) if (!phone_setup()) break;
     if (phone && quit) { SDL_Quit(); return 0; }
     if (!find_game(game, sizeof game)) { message("TEMPEST X3 DISC NOT FOUND", "Put your disc image (.chd, or .cue and .bin)", "in the x3wrapper/game folder or roms/psx."); return 1; }
+    board_load(); nick_welcome(); if (quit) { SDL_Quit(); return 0; }
     if (!core_load(game)) { if (phone) { folder_clear("game"); message("THE GAME WOULD NOT START", "That disc image did not work.", "Open the app again and choose another."); SDL_Quit(); return 1; } message("THE GAME WOULD NOT START", "See log.txt in the x3wrapper folder.", ""); return 1; }
     loaded = 1;
     best_load(); card_load(); if (!mus_start("music")) printf("music: files missing in the music folder; the game's own is used\n");
     SDL_AudioSpec want = { .freq = rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512, .callback = sdl_audio }, got; adev = SDL_OpenAudioDevice(0, 0, &want, &got, 0); if (!adev) printf("sound: %s\n", SDL_GetError());
     int tests = getenv("X3_TEST") ? atoi(getenv("X3_TEST")) : 0, every = getenv("X3_EVERY") ? atoi(getenv("X3_EVERY")) : 300, f = 0, nf = 0, ns = 0; double worst = 0, wsum = 0, esum = 0, dsum = 0, psum = 0; const double hz = SDL_GetPerformanceFrequency(); Uint64 t0 = SDL_GetPerformanceCounter(), t_log = t0; double nextf = t0;
     if (!tests && O[O_RESUME].v) { K.run(); K.run(); if (state_load("save/resume.state")) started = 1, say(phone ? "Welcome back" : "Welcome back - SELECT for the menu"); else skipping = 2400; if (phone && !skipping && O[O_RESUME].v && access("save/resume.state", F_OK) == 0) menu = 1; }
-    board_load(); run_load(!tests && O[O_RESUME].v && started);
+    run_load(!tests && O[O_RESUME].v && started);
     if (getenv("X3_LOAD")) { K.run(); K.run(); state_load(getenv("X3_LOAD")); }
     const int apart = !phone && (!tests || getenv("X3_APART")) && !getenv("X3_ONECORE") && (W.go = SDL_CreateSemaphore(0)) && (W.done = SDL_CreateSemaphore(0)) && (W.t = SDL_CreateThread(worker, "game", 0)); printf("the game runs %s\n", apart ? "on a core of its own" : "with the drawing");
     while (!quit) {

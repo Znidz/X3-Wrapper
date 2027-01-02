@@ -45,7 +45,7 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 
 ## Leaderboard
 
-Set a **NICKNAME** in the menu (up to 10 characters; everyone can see it). Without one nothing is sent, and with one only the name, the score and the level are.
+The first time you start it, Tx3 asks for a nickname (up to 16 characters; everyone can see it) and suggests one. Change or remove it with **NICKNAME** in the menu. Without one nothing is sent, and with one only the name, the score and the level are.
 
 - **Android:** your score is sent by itself when a game of Tempest X ends. **LEADERBOARD** in the menu shows the ten best.
 - **R36S:** **LEADERBOARD** shows a QR code. Scan it with your phone to send your best score, then press A.

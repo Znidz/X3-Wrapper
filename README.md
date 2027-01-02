@@ -15,6 +15,7 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 - **Or just one kind:** **Music** is on MIX to begin with. You can also hold it to jungle, rave, ambient, 8-bit, glitch hop, Detroit techno, synthwave, electro, psytrance or radiophonic (early Moog records, 1960s tape studios and new age cassettes in one). Those from 8-bit on also play in the menus, more gently.
 - **Restart Best:** start from any level you have reached, with your best score and most lives from there.
 - **Bullet time:** a second of slow motion when something is about to catch you, then a recharge.
+- **[Online leaderboard](https://x3-scores.stdenys.workers.dev):** the best Tempest X scores of the day, the week, the month and all time, if you want to be in it. No account, just a nickname.
 
 ## Install
 
@@ -39,6 +40,15 @@ You need your own disc image of the **American** version (SLUS-00283). No game d
 | SELECT + up / down | This tune is good / bad |
 | SELECT + L1 / R1 | Change the look |
 | SELECT + START | Quit. Your place is kept |
+
+## Leaderboard
+
+Set a **NICKNAME** in the menu (up to 10 characters; everyone can see it). Without one nothing is sent, and with one only the name, the score and the level are.
+
+- **Android:** your score is sent by itself when a game of Tempest X ends. **LEADERBOARD** in the menu shows the ten best.
+- **R36S:** **LEADERBOARD** shows a QR code. Scan it with your phone to send your best score, then press A.
+
+A game counts from its very start: one begun with Restart Best, or taken up again from **Go back to saved place**, does not. Carrying on where you left off when you quit is fine. The older Tempest games on the disc have no board. [How it works](server/README.md)
 
 If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.
 

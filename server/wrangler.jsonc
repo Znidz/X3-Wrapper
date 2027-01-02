@@ -1,0 +1,9 @@
+{
+  // The leaderboard, at https://x3-scores.stdenys.workers.dev (README.md)
+  "name": "x3-scores",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "DB", "database_name": "x3-scores", "database_id": "a5553230-b894-4735-a051-24afa2fabce0" }]
+}

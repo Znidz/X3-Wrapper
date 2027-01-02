@@ -449,7 +449,7 @@ static int P1_paused(void) { return P1.paused; }
 static void list_area(float *top, float *bot) { *top = previewing ? preview_top() : in_t + 56; *bot = uh - 46; }
 static void list_tap(float x, float y)
 {
-    float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
+    if (over) { over_tap(x, y); return; } float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
     haptic(it == O_HAPT ? H_LAND : H_CLICK, 1); hap_send();          /* in the menu the game is not running, so send it now. Changing the vibration lets you feel it */
 }
 static void list_draw(void)
@@ -469,7 +469,7 @@ static void list_draw(void)
 }
 static void phone_text(void)
 {
-    char s[96]; static float show; show += (((P1.dots > 100 && !P1.digit) ? 1 : ingame) - show) * .1f; if (!menu && show > .02f) stars(show); if (n_spark) sparks(); if (!menu && M.s.n) { msg_draw(); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); } if (menu) list_draw(); else phone_hud();
+    char s[96]; static float show; show += (((P1.dots > 100 && !P1.digit) ? 1 : ingame) - show) * .1f; if (!menu && show > .02f) stars(show); if (n_spark) sparks(); if (!menu && M.s.n) { msg_draw(); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); } if (menu && over) { over_draw(); textz(b_menu.x + 15, b_menu.y + 4, 1.6f, "X"); text_out(1, 1, 1, .9f); } else if (menu) list_draw(); else phone_hud();
     if (O[O_FPS].v && !menu) { snprintf(s, sizeof s, "%.0f FPS %.1fms", shown_fps, work_ms); textz(uw - 8 - strlen(s) * 8, in_t + 52, .8f, s); text_out(1, 1, .3f, .8f); }
     if (toast_t > 0) { toast_t--; const float a = clampf(toast_t / 30.f, 0, 1); float z = 1; if (strlen(toast) * 10 > uw - 30) z = (uw - 30) / (strlen(toast) * 10); const float w = strlen(toast) * 10 * z, y = menu ? uh - 44 : uh - 110; box(uw / 2 - w / 2 - 10, y, w + 20, 28, 0, 0, 0, .75f * a); centre(uw / 2, y + 14 - 10 * z, z, toast); text_out(1, 1, 1, a); }
 }

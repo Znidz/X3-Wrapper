@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.18"
+#define VERSION "0.2.19"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -159,12 +159,13 @@ static uint16_t pad_bits(void)
     if (axis[1] < -0.6f) p |= 1 << 4; if (axis[1] > 0.6f) p |= 1 << 5;
     return p;
 }
+static int given_pad, given_twist;                            /* the last that the game was told */
 static void poll_cb(void) {}
 static int16_t input_cb(unsigned port, unsigned dev, unsigned idx, unsigned id)
 {
     if (port) return 0; dev &= RETRO_DEVICE_MASK;
-    if (dev == RETRO_DEVICE_JOYPAD) { uint16_t p = pad_bits(); return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)p : p >> id & 1; }
-    if (dev == RETRO_DEVICE_ANALOG && idx == RETRO_DEVICE_INDEX_ANALOG_LEFT && id == RETRO_DEVICE_ID_ANALOG_X) return twist();
+    if (dev == RETRO_DEVICE_JOYPAD) { uint16_t p = pad_bits(); given_pad = p; return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)p : p >> id & 1; }
+    if (dev == RETRO_DEVICE_ANALOG && idx == RETRO_DEVICE_INDEX_ANALOG_LEFT && id == RETRO_DEVICE_ID_ANALOG_X) return given_twist = twist();
     return 0;
 }
 static SDL_Haptic *hap;
@@ -180,6 +181,8 @@ static uint32_t card_sum;
 static uint32_t sum(const uint8_t *p, size_t n) { uint32_t h = 2166136261u; while (n--) h = (h ^ *p++) * 16777619u; return h; }
 static void card_load(void) { size_t n = K.msize(0); uint8_t *m = K.mem(0); if (!m) return; FILE *f = fopen("save/card.srm", "rb"); if (f) { if (fread(m, 1, n, f)) {} fclose(f); } card_sum = sum(m, n); }
 static void card_save(void) { size_t n = K.msize(0); uint8_t *m = K.mem(0); if (!m) return; uint32_t s = sum(m, n); if (s == card_sum) return; card_sum = s; FILE *f = fopen("save/card.srm", "wb"); if (f) { fwrite(m, 1, n, f); fclose(f); } }
+
+static void board_step(int playing, long score, int level, int lives, int ours, int gone_on), run_end(int spoiled), run_save(void);      /* board.h */
 
 /* ---------------------------------------------------------------- watching the game */
 static float ingame, wave_r = 9, wave_a, flash, kick, wave_x = .5f, wave_y = .55f, heat, slow = 1, charge = 1; static int lives = -1, level, playing_, danger, bt_left; static long score;
@@ -207,7 +210,7 @@ static void best_arrive(void)
 static struct { void *b; size_t n; } job; static SDL_Thread *jobt;
 static int job_run(void *u) { (void)u; FILE *o = fopen("save/start.tmp", "wb"); if (o) { const size_t w = fwrite(job.b, 1, job.n, o); if (!fclose(o) && w == job.n) rename("save/start.tmp", "save/start.state"); } free(job.b); job.b = 0; return 0; }
 static void start_keep(void) { if (jobt) { SDL_WaitThread(jobt, 0); jobt = 0; } job.n = K.ssize(); job.b = malloc(job.n); if (job.b && K.ser(job.b, job.n)) jobt = SDL_CreateThread(job_run, "save", 0); else { free(job.b); job.b = 0; } }
-static void restart_best(int l) { if (!state_load("save/start.state")) { say("Start a Tempest X game once first"); return; } rs_step = 0; rs_level = l; lives = -1; char s[64]; snprintf(s, sizeof s, "Level %d: %ld points, %d lives", l + 1, best_score[l], best_lives[l] ? best_lives[l] : 3); say(s); }
+static void restart_best(int l) { if (!state_load("save/start.state")) { say("Start a Tempest X game once first"); return; } run_end(1); rs_step = 0; rs_level = l; lives = -1; char s[64]; snprintf(s, sizeof s, "Level %d: %ld points, %d lives", l + 1, best_score[l], best_lives[l] ? best_lives[l] : 3); say(s); }
 static void before_step(void)
 {
     auto_on = 0; if (rs_step < 0 || !ram) return; auto_on = 1; auto_pad = 0; const unsigned st = r32(A_STATE);
@@ -237,6 +240,7 @@ static void follow(int now)                                   /* reads the game'
         if (z == zap - 1 && zap <= 1 && z >= -1) { if (O[O_REACT].v) shock(z ? .6f : 1.3f); rumble(0x6000, 0xffff, z ? 90 : 220); haptic(H_ZAP, z ? .6f : 1); mus_zap(); if (testing) printf("superzapper %d\n", z); }
         if (playing_) { inlev++; if (arrived != level) { arrived = level; inlev = 0; if (r16(A_TYPE) == 4 && rs_step < 0) { best_arrive(); if (testing) printf("level %d: %ld points, %d lives\n", level + 1, score, lives); } } }
     }
+    board_step(playing_, score, level + 1, lv, r16(A_TYPE) == 4, rs_step >= 0);
     zap = z; en *= .9965f; if (en > 1) en = 1; heat = clampf((en + inlev / 2100.f) * .55f, 0, 1);
     mus_scene(O[O_MUSIC].v && started ? O[O_MUSIC].v : MM_ORIGINAL, !in ? SC_MENU : away > 20 ? SC_WARP : SC_PLAY, level < 0 ? 0 : level, heat);
     const int xo = O[O_MUSIC].v && started; if (xo != xa_off) { xa_off = xo; opts_dirty = 1; }
@@ -330,11 +334,12 @@ static void text(float x, float y, const char *s) { for (; *s; s++, x += 10) { i
 static void box(float x, float y, float w, float h, float r, float g, float b, float a) { rect(x, y, w, h, -1, -1, 0, 0); text_out(r, g, b, a); }
 
 #define WEBSITE "megalithicenterprises.uk"
-static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE };
+static char nick_row[32] = "NICKNAME: not set";
+static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE, "LEADERBOARD", nick_row };
 static int rows[O_N + COUNT(extra)], n_rows;                /* the actions come first, then the settings */
 static void rows_make(void)
 {
-    n_rows = 0; for (int i = 0; i < 3; i++) rows[n_rows++] = O_N + i;
+    n_rows = 0; for (int i = 0; i < 3; i++) rows[n_rows++] = O_N + i; rows[n_rows++] = O_N + 10; rows[n_rows++] = O_N + 11;
     if (phone) { for (int i = O_PHONE; i < O_N; i++) rows[n_rows++] = i; rows[n_rows++] = O_N + 7; }
     for (int i = 3; i < 7; i++) rows[n_rows++] = O_N + i; if (phone) rows[n_rows++] = O_N + 8; rows[n_rows++] = O_N + 9;
     for (int i = 0; i < O_PHONE; i++) rows[n_rows++] = i;
@@ -343,7 +348,7 @@ static void rows_make(void)
 #define ROWS (previewing ? 6 : 18)
 static int menu_row(int i) { return rows[i]; }
 static double shown_fps, work_ms; static float uw_(void), uh_(void);
-static void menu_do(int b); static void phone_text(void);
+static void menu_do(int b); static void phone_text(void); static int over; static void over_draw(void), over_tap(float x, float y), over_key(int b), over_open(int what);      /* board.h: over = it is shown, not the list */
 /* What each line of the menu does, in the same order as the settings and then the actions */
 static const char *const help[O_N] = {
     "A ready-made mix of the eight effects below", "Moving things leave fading ghosts behind them", "The ghosts stream outwards, as if down a tunnel", "The ghosts drift through the rainbow as they fade", "Bright things shine onto what is around them", "Slow patterns behind the web, new on each level", "Ripples and flashes when you zap, score or die", "Dark lines across the picture, like an old TV", "Blurs the ghosts into smoke. Needs Trails, Glow",
@@ -355,6 +360,7 @@ static const char *const extra_help[] = { "Start at your best level, with that s
 #else
     "The website: visit it on a phone or computer"
 #endif
+    , "The best Tempest X scores, sent by players", "Your name on the leaderboard. None: nothing is sent"
 };
 /* The effects can be tried in the menu: the last two and a half seconds of your game go round and round, with the settings as they now are */
 #define RECS 75
@@ -377,7 +383,8 @@ static void draw_text(void)
 {
     vw = 640; vh = 480; if (phone) { vw = uw_(); vh = uh_(); }
     gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); char s[96]; if (phone) { phone_text(); gDisable(GL_BLEND); return; }
-    if (menu) {
+    if (menu && over) over_draw();
+    else if (menu) {
         const float py = 10 + (previewing ? 268 * clampf(menu_low * 1.05f, 0, 1) : 0), y0 = previewing ? py + 12 : 46; box(60, py, 520, 470 - py, .01f, .01f, .06f, .86f); box(60, py, 520, 3, .2f, 1, .5f, 1);
         if (previewing) goto rows; text(80, 18, "X3 WRAPPER " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
         rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
@@ -397,6 +404,7 @@ static void draw_text(void)
 }
 static void events(void);
 #include "phone.h"
+#include "board.h"
 static float uw_(void) { return uw; } static float uh_(void) { return SH / un; } static int phone_play(void) { return P1.digit; }
 static int feeding, softer; static float feather;      /* 1 while a web is shown: the picture's edge is soft */
 static void phone_set(GLuint p) { if (!phone) return; gUniform4f(U(p, "map"), map_[0], map_[1], map_[2], map_[3]); gUniform1f(U(p, "fade"), feather); gUniform1f(U(p, "wheel_on"), n_wheel(shown_lag) > 0 || n_huge(shown_lag) > 0 || spr(shown_lag).n > 0 || dim(shown_lag) || feeding); }
@@ -469,6 +477,7 @@ static void rate_tune(int good)
 }
 static void menu_do(int b)
 {
+    if (over) { over_key(b); return; }
     if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N;
     if (b == B_SOUTH || b == B_START) { menu = 0; cfg_save(); }
     const int it = menu_row(menu_at); int d = b == B_LEFT ? -1 : b == B_RIGHT || b == B_EAST ? 1 : 0;
@@ -481,7 +490,8 @@ static void menu_do(int b)
 #endif
         return;
     }
-    if (b == B_EAST && it >= O_N) { menu = 0; cfg_save(); switch (it - O_N) { case 0: restart_best(best_at); break; case 3: state_save("save/place.state"); say("Place saved"); break; case 4: say(state_load("save/place.state") ? "Back to your saved place" : "Nothing saved yet"); lives = -1; break; case 5: K.reset(); started = 0; lives = -1; skipping = 2400; break; case 6: quit = 1; break; case 7: tilt_centre(); say("Tilt centred"); break; case 8: rechoose = 1; quit = 1; } }
+    if (b == B_EAST && it >= O_N + 10) { over_open(it == O_N + 10 ? OV_BOARD : OV_NICK); return; }
+    if (b == B_EAST && it >= O_N) { menu = 0; cfg_save(); switch (it - O_N) { case 0: restart_best(best_at); break; case 3: state_save("save/place.state"); say("Place saved"); break; case 4: if (state_load("save/place.state")) { run_end(1); say("Back to your saved place"); } else say("Nothing saved yet"); lives = -1; break; case 5: K.reset(); started = 0; lives = -1; skipping = 2400; break; case 6: quit = 1; break; case 7: tilt_centre(); say("Tilt centred"); break; case 8: rechoose = 1; quit = 1; } }
 }
 static void button(int raw, int down)
 {
@@ -504,7 +514,7 @@ static void events(void)
         case SDL_FINGERDOWN: case SDL_FINGERMOTION: case SDL_FINGERUP: if (phone) touch(e.type == SDL_FINGERDOWN ? 0 : e.type == SDL_FINGERMOTION ? 1 : 2, e.tfinger.fingerId, e.tfinger.x, e.tfinger.y); break;
         case SDL_SENSORUPDATE: if (phone) tilt_in(e.sensor.data); break;
         case SDL_RENDER_DEVICE_RESET: ctx = SDL_GL_GetCurrentContext(); gl_things(); view_snap = 1; break;
-        case SDL_APP_WILLENTERBACKGROUND: if (phone) { for (int i = 0; i < 5; i++) F[i].on = 0; memset(held, 0, sizeof held); if (loaded) { if (!skipping) menu = 1; cfg_save(); if (O[O_RESUME].v && started) state_save("save/resume.state"); card_save(); } } break;      /* Android may close us without another word: save now */
+        case SDL_APP_WILLENTERBACKGROUND: if (phone) { for (int i = 0; i < 5; i++) F[i].on = 0; memset(held, 0, sizeof held); if (loaded) { if (!skipping) menu = 1; cfg_save(); if (O[O_RESUME].v && started) state_save("save/resume.state"); run_save(); card_save(); } } break;      /* Android may close us without another word: save now */
         case SDL_CONTROLLERDEVICEREMOVED: if (gc && e.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(gc))) { SDL_GameControllerClose(gc); gc = 0; memset(held, 0, sizeof held); axis[0] = axis[1] = axis[2] = axis[3] = 0; if (pad_auto) { pad_auto = 0; O[O_PAD].v = 0; view_snap = 1; } if (phone && loaded) menu = 1; } break;
         case SDL_CONTROLLERDEVICEADDED: case SDL_JOYDEVICEADDED: { int i = e.jdevice.which; if (SDL_IsGameController(i)) { if (!gc && (gc = SDL_GameControllerOpen(i))) { const char *nm = SDL_GameControllerName(gc); printf("controller: %s\n", nm); if (phone && nm && strcasestr(nm, "flippad") && !O[O_PAD].v) { pad_auto = 1; O[O_PAD].v = 1; O[O_TURN].v = 0; java_do("orient", 1, 0); view_snap = 1; say("FlipPad found"); } } } else if (!js && (js = SDL_JoystickOpen(i))) printf("joystick without a mapping: %s\n", SDL_JoystickName(js)); break; }
         case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: button(gc_btn(e.cbutton.button), e.type == SDL_CONTROLLERBUTTONDOWN); break;
@@ -616,10 +626,11 @@ int main(int argc, char **argv)
     SDL_AudioSpec want = { .freq = rate, .format = AUDIO_S16SYS, .channels = 2, .samples = 512, .callback = sdl_audio }, got; adev = SDL_OpenAudioDevice(0, 0, &want, &got, 0); if (!adev) printf("sound: %s\n", SDL_GetError());
     int tests = getenv("X3_TEST") ? atoi(getenv("X3_TEST")) : 0, every = getenv("X3_EVERY") ? atoi(getenv("X3_EVERY")) : 300, f = 0, nf = 0, ns = 0; double worst = 0, wsum = 0, esum = 0, dsum = 0, psum = 0; const double hz = SDL_GetPerformanceFrequency(); Uint64 t0 = SDL_GetPerformanceCounter(), t_log = t0; double nextf = t0;
     if (!tests && O[O_RESUME].v) { K.run(); K.run(); if (state_load("save/resume.state")) started = 1, say(phone ? "Welcome back" : "Welcome back - SELECT for the menu"); else skipping = 2400; if (phone && !skipping && O[O_RESUME].v && access("save/resume.state", F_OK) == 0) menu = 1; }
+    board_load(); run_load(!tests && O[O_RESUME].v && started);
     if (getenv("X3_LOAD")) { K.run(); K.run(); state_load(getenv("X3_LOAD")); }
     const int apart = !phone && (!tests || getenv("X3_APART")) && !getenv("X3_ONECORE") && (W.go = SDL_CreateSemaphore(0)) && (W.done = SDL_CreateSemaphore(0)) && (W.t = SDL_CreateThread(worker, "game", 0)); printf("the game runs %s\n", apart ? "on a core of its own" : "with the drawing");
     while (!quit) {
-        if (getenv("X3_SCRIPT")) script(f); events(); if (phone) tilt(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
+        if (getenv("X3_SCRIPT")) script(f); events(); net_step(); if (!menu) over = 0; if (phone) tilt(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
         if (getenv("X3_SKIP") && !f) skipping = 2400;
         if (skipping > 0) { const int o = f; menu = 0; f += skip_films(f); if (adev && o < 6 && f >= 6) SDL_PauseAudioDevice(adev, 0); SDL_GL_SwapWindow(win); if (!skipping) { printf("menu after %d steps, %.2f s\n", f, (SDL_GetPerformanceCounter() - t_log) / hz); t0 = SDL_GetPerformanceCounter(); nextf = t0; nf = ns = 0; } continue; }
         if (!menu) {
@@ -648,6 +659,6 @@ int main(int argc, char **argv)
             if ((now - t_log) / hz > 10) { printf("%.1f fps, game steps %.1f/s, game %.1f ms + drawing %.1f ms, worst %.1f ms, screen %.1f ms, sound gaps %d, music %.0f%% gaps %d, look %d, x2 %d\n", shown_fps, ns / el, esum / nf, dsum / nf, worst, psum / nf, underruns, mus_cost, mus_gaps, O[O_LOOK].v, O[O_SHARP].v); worst = 0; t_log = now; } nf = ns = 0; wsum = esum = dsum = psum = 0; t0 = now; }
     }
     worker_wait(); if (W.t) { W.end = 1; SDL_SemPost(W.go); SDL_WaitThread(W.t, 0); }
-    if (adev) SDL_CloseAudioDevice(adev); mus_stop(); if (jobt) SDL_WaitThread(jobt, 0); if (!tests) { cfg_save(); if (started) state_save("save/resume.state"); } card_save(); if (rechoose) { remove("save/resume.state"); FILE *o = fopen("save/rechoose", "w"); if (o) fclose(o); } K.unload(); K.deinit(); SDL_Quit(); printf("bye\n"); return 0;
+    if (adev) SDL_CloseAudioDevice(adev); mus_stop(); if (jobt) SDL_WaitThread(jobt, 0); if (!tests) { cfg_save(); if (started) state_save("save/resume.state"); run_save(); } card_save(); if (rechoose) { remove("save/resume.state"); FILE *o = fopen("save/rechoose", "w"); if (o) fclose(o); } K.unload(); K.deinit(); SDL_Quit(); printf("bye\n"); return 0;
 }
 

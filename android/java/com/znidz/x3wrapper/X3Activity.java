@@ -19,7 +19,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import org.libsdl.app.SDLActivity;
 
-/** The only Java of the app: the file picker, which way up the screen is, full screen, and the motor. Everything else is in C (src). */
+/** The only Java of the app: the file picker, the leaderboard's network, which way up the screen is, full screen, and the motor. Everything else is in C (src). */
 public class X3Activity extends SDLActivity {
     private static X3Activity me;
     private static final int PICK = 7301;
@@ -112,6 +112,42 @@ public class X3Activity extends SDLActivity {
             long[] t = new long[2 * n]; for (int i = 0; i < n; i++) { long on = hard[i] == 0 ? 0 : Math.max(8, Math.round(ms[i] * Math.min(1f, (.35f + .65f * s) * (.4f + .6f * hard[i] / 255f)))); t[2 * i + 1] = on; t[2 * i] = i == 0 ? 0 : ms[i - 1] - t[2 * i - 1]; if (t[2 * i] < 0) t[2 * i] = 0; }
             if (android.os.Build.VERSION.SDK_INT >= 26) vib.vibrate(android.os.VibrationEffect.createWaveform(t, -1), GAME); else vib.vibrate(t, -1, GAME);
         }
+    }
+
+    /* ---- the leaderboard (src/board.h) */
+    private static native void nativeNet(int status, byte[] text);
+    private static native void nativeNick(String s);
+
+    /** Called from C: ask the leaderboard's server something: body posted as a form, or a plain get if it is empty. The answer goes to nativeNet; status 0: none came. */
+    public static void net(final String url, final String body) {
+        new Thread(() -> {
+            int status = 0; byte[] text = new byte[0]; java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection(); c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setUseCaches(false);
+                if (!body.isEmpty()) { byte[] b = body.getBytes("UTF-8"); c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded"); c.setFixedLengthStreamingMode(b.length); c.getOutputStream().write(b); }
+                int got = c.getResponseCode(); InputStream in = got >= 400 ? c.getErrorStream() : c.getInputStream(); java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] part = new byte[1024];
+                for (int n; in != null && o.size() < 4096 && (n = in.read(part)) > 0;) o.write(part, 0, n);
+                text = o.toByteArray(); status = got;
+            } catch (Exception e) { status = 0; } finally { if (c != null) c.disconnect(); }
+            android.util.Log.i("X3", "leaderboard: " + status); nativeNet(status, text);
+        }).start();
+    }
+
+    /** Called from C: the nickname, typed in a box of Android's own. */
+    public static void askNick(final String now, final String none) {
+        if (me == null) return;
+        me.runOnUiThread(() -> {
+            try {
+                final android.widget.EditText e = new android.widget.EditText(me); e.setSingleLine(true);
+                e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI); e.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(10), new android.text.InputFilter.AllCaps() });
+                e.setText(now); e.setSelection(e.getText().length());
+                int m = (int) (20 * me.getResources().getDisplayMetrics().density); android.widget.FrameLayout box = new android.widget.FrameLayout(me); box.setPadding(m, 0, m, 0); box.addView(e);
+                new android.app.AlertDialog.Builder(me, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Your nickname")
+                    .setMessage("Up to 10 characters. It is sent with your Tempest X scores, and everyone can see it on the leaderboard. Leave it empty to send nothing.")
+                    .setView(box).setPositiveButton("Save", (d, w) -> nativeNick(e.getText().toString())).setNegativeButton("Cancel", null).show();
+            } catch (Exception x) { }
+        });
     }
 
     /** Called from C: choose the disc image. The files are copied to files/import, then files/import/DONE appears (or ERROR). */

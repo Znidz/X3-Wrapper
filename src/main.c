@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.17"
+#define VERSION "0.2.18"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -399,28 +399,37 @@ static void events(void);
 #include "phone.h"
 static float uw_(void) { return uw; } static float uh_(void) { return SH / un; } static int phone_play(void) { return P1.digit; }
 static int feeding, softer; static float feather;      /* 1 while a web is shown: the picture's edge is soft */
-static void phone_set(GLuint p) { if (!phone) return; gUniform4f(U(p, "map"), map_[0], map_[1], map_[2], map_[3]); gUniform1f(U(p, "fade"), feather); gUniform1f(U(p, "wheel_on"), n_wheel(2) > 0 || n_huge(2) > 0 || spr(2).n > 0 || dim(2) || feeding); }
+static void phone_set(GLuint p) { if (!phone) return; gUniform4f(U(p, "map"), map_[0], map_[1], map_[2], map_[3]); gUniform1f(U(p, "fade"), feather); gUniform1f(U(p, "wheel_on"), n_wheel(shown_lag) > 0 || n_huge(shown_lag) > 0 || spr(shown_lag).n > 0 || dim(shown_lag) || feeding); }
 static void phone_asp(GLuint p, float x, float y) { if (phone) { gUniform2f(U(p, "asp"), x, y); gUniform2f(U(p, "mid"), gx(.5f), gy(.5f)); } }
 /* What reaches past the edge of the game's picture: the coloured pattern everywhere, then rays and sparks only outside the picture, since they are in it already */
 /* What the game does to its last picture, done to our whole screen: the last of what we drew past the edge, and the game's last picture over it. The part inside the picture is then wiped, as the game draws that itself */
 static void feed_draw(int W, int H)
 {
-    const struct feed *f = &feed(2); const int old = F_WHEEL + wheel_now; wheel_now ^= 1; into(F_WHEEL + wheel_now); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); if (!tex_game) return;
+    const struct feed *f = &feed(shown_lag); const int old = F_WHEEL + wheel_now; wheel_now ^= 1; into(F_WHEEL + wheel_now); gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT); if (!tex_game) return;
     static const int o[6] = { 0, 1, 2, 1, 3, 2 }; struct spv v[12]; for (int i = 0; i < 12; i++) { const int cx = o[i % 6] & 1, cy = o[i % 6] >> 1; const float x = i < 6 ? (cx * W - vox) / vsx : cx * 320, y = i < 6 ? (cy * H - voy) / vsy : cy * 240; const float *m = f->m; v[i] = (struct spv){ m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5], cx, cy, f->gain, f->gain, f->gain, 1, 1 }; }
     gUseProgram(pr_pic); gUniform4f(U(pr_pic, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gUniform1f(U(pr_pic, "bright"), 1); gDisable(GL_BLEND); gEnableVertexAttribArray(1); gEnableVertexAttribArray(2);
     gVertexAttribPointer(0, 4, GL_FLOAT, 0, sizeof *v, v); gVertexAttribPointer(1, 3, GL_FLOAT, 0, sizeof *v, &v->r); gVertexAttribPointer(2, 2, GL_FLOAT, 0, sizeof *v, &v->f); if (feeding) { bind(0, fb[old].t); gDrawArrays(GL_TRIANGLES, 0, 6); } bind(0, tex_game); gDrawArrays(GL_TRIANGLES, 6, 6); gDisableVertexAttribArray(1); gDisableVertexAttribArray(2);
     const float kx = (float)fb[F_WHEEL].w / W, ky = (float)fb[F_WHEEL].h / H; const int x0 = (vox + (BX + 1) * vsx) * kx, y0 = (voy + (BY + 1) * vsy) * ky, x1 = (vox + (319 - BX) * vsx) * kx, y1 = (voy + (239 - BY) * vsy) * ky; if (x1 > x0 && y1 > y0) { gEnable(GL_SCISSOR_TEST); gScissor(x0, y0, x1 - x0, y1 - y0); gClear(GL_COLOR_BUFFER_BIT); gDisable(GL_SCISSOR_TEST); }
 }
+/* Shapes past the edge, in the order the game sent them, so that what is in front hides what is behind: plain ones (from corner w to n) and ones with a picture */
+static void past_draw(int w, int n, float a, float b, float c, float d)
+{
+    const struct sprites *S = &spr(shown_lag); int s = 0; while (w < n || s < S->n) {
+        const int to = s < S->n && S->at[s] < n ? S->at[s] : n; if (to > w) { gUseProgram(pr_wheel); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 24, wheel(shown_lag)); gVertexAttribPointer(1, 4, GL_FLOAT, 0, 24, &wheel(shown_lag)[0][2]); gDrawArrays(GL_TRIANGLES, w, to - w); w = to; }
+        int e = s; while (e < S->n && (S->at[e] <= w || w >= n)) e++; sprites_part(S, s, e, a, b, c, d, 1); s = e; }
+}
 static void wheel_draw(int W, int H)
 {
-    if (feed(2).on && !previewing) { feed_draw(W, H); feeding = 1; return; } if (feeding && !feed(2).any && !previewing) return; feeding = 0; softer = feed(2).any ? feed(2).soft : softer;      /* a step in which the game drew nothing changes nothing */
-    const int n = n_wheel(2), m = n_mesh(2), old = F_WHEEL + wheel_now; const uint32_t dm = dim(2); static int lit; const int big = n_huge(2); if (!n && !dm && !big && !spr(2).n) { lit = 0; return; } wheel_now ^= 1; into(F_WHEEL + wheel_now); const float kx = (float)fb[F_WHEEL].w / W, ky = (float)fb[F_WHEEL].h / H; gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT);
+    const int next = show_new; show_new = 0; if (!next && !previewing && (feed(shown_lag).on || dim(shown_lag))) return;      /* the same picture still: what the game did to the last one is done once */
+    if (feed(shown_lag).on && !previewing) { feed_draw(W, H); feeding = 1; return; } if (feeding && !feed(shown_lag).any && !previewing) return; feeding = 0; softer = feed(shown_lag).any ? feed(shown_lag).soft : softer;      /* a step in which the game drew nothing changes nothing */
+    const int n = n_wheel(shown_lag), m = n_mesh(shown_lag), old = F_WHEEL + wheel_now; const uint32_t dm = dim(shown_lag); static int lit; const int big = n_huge(shown_lag); if (!n && !dm && !big && !spr(shown_lag).n) { lit = 0; return; } wheel_now ^= 1; into(F_WHEEL + wheel_now); const float kx = (float)fb[F_WHEEL].w / W, ky = (float)fb[F_WHEEL].h / H; gClearColor(0, 0, 0, 1); gClear(GL_COLOR_BUFFER_BIT);
     if (dm && lit) { gUseProgram(pr_copy); bind(0, fb[old].t); gUniform2f(U(pr_copy, "flip"), 0, 0); gUniform4f(U(pr_copy, "col"), (dm & 255) / 128.f, (dm >> 8 & 255) / 128.f, (dm >> 16 & 255) / 128.f, 1); quad(); } lit = 1; const float fx = 2 * vsx / W, fy = 2 * vsy / H, fz = 2 * vox / W - 1, fw_ = 2 * voy / H - 1;
-    gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]);
+    gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * vsx / W, 2 * vsy / H, 2 * vox / W - 1, 2 * voy / H - 1); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 24, wheel(shown_lag)); gVertexAttribPointer(1, 4, GL_FLOAT, 0, 24, &wheel(shown_lag)[0][2]);
     if (m) gDrawArrays(GL_TRIANGLES, 0, m);
-    if (n > m || spr(2).n) { const float ix = feather > 0 ? BX + 1 : 0, iy = feather > 0 ? BY + 1 : 0; const int x0 = (vox + ix * vsx) * kx + 2, x1 = (vox + (320 - ix) * vsx) * kx - 3, y0 = (voy + iy * vsy) * ky + 2, y1 = (voy + (240 - iy) * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
-        gEnable(GL_SCISSOR_TEST); for (int i = 0; i < 4; i++) if (r[i][2] > 0 && r[i][3] > 0) { gScissor(r[i][0], r[i][1], r[i][2], r[i][3]); gBlendFunc(GL_ONE, GL_ONE); if (n > m) { gUseProgram(pr_wheel); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, wheel(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &wheel(2)[0][2]); gDrawArrays(GL_TRIANGLES, m, n - m); } sprites_draw(&spr(2), fx, fy, fz, fw_, 1); } gDisable(GL_SCISSOR_TEST); }
-    if (big) { gUseProgram(pr_wheel); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, huge(2)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &huge(2)[0][2]); gDrawArrays(GL_TRIANGLES, 0, big); }
+    if (n > m || spr(shown_lag).n) { const float ix = feather > 0 ? BX + 1 : 0, iy = feather > 0 ? BY + 1 : 0; const int x0 = (vox + ix * vsx) * kx + 2, x1 = (vox + (320 - ix) * vsx) * kx - 3, y0 = (voy + iy * vsy) * ky + 2, y1 = (voy + (240 - iy) * vsy) * ky - 3, w = fb[F_WHEEL].w, h = fb[F_WHEEL].h; const int r[4][4] = { { 0, 0, w, y0 }, { 0, y1, w, h - y1 }, { 0, y0, x0, y1 - y0 }, { x1, y0, w - x1, y1 - y0 } };
+        if (m || !lift) { gEnable(GL_SCISSOR_TEST); for (int i = 0; i < 4; i++) if (r[i][2] > 0 && r[i][3] > 0) { gScissor(r[i][0], r[i][1], r[i][2], r[i][3]); past_draw(m, n, fx, fy, fz, fw_); } gDisable(GL_SCISSOR_TEST); }
+        else { past_draw(m, n, fx, fy, fz, fw_); if (x1 > x0 && y1 > y0) { gEnable(GL_SCISSOR_TEST); gScissor(x0, y0, x1 - x0, y1 - y0); gClear(GL_COLOR_BUFFER_BIT); gDisable(GL_SCISSOR_TEST); gEnable(GL_BLEND); } } }
+    if (big) { gUseProgram(pr_wheel); gBlendFunc(GL_ONE, GL_ONE); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, huge(shown_lag)); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &huge(shown_lag)[0][2]); gDrawArrays(GL_TRIANGLES, 0, big); }
     gDisableVertexAttribArray(1); gDisable(GL_BLEND);
 }
 static void hue_matrix(float a, float *m) { float c = cosf(a), s = sinf(a), k = (1 - c) / 3, q = s * .57735f; float t[9] = { c + k, k + q, k - q, k - q, c + k, k + q, k + q, k - q, c + k }; memcpy(m, t, sizeof t); }
@@ -531,7 +540,7 @@ static int core_load(const char *game)
 #define S(f, n) if (!(*(void **)&K.f = dlsym(K.h, "retro_" n))) { printf("emulator: no retro_" n "\n"); return 0; }
     S(init, "init") S(deinit, "deinit") S(run, "run") S(reset, "reset") S(unload, "unload_game") S(load, "load_game") S(port, "set_controller_port_device") S(ssize, "serialize_size") S(ser, "serialize") S(unser, "unserialize") S(mem, "get_memory_data") S(msize, "get_memory_size")
     S(av, "get_system_av_info") S(env, "set_environment") S(vid, "set_video_refresh") S(as, "set_audio_sample") S(ab, "set_audio_sample_batch") S(ip, "set_input_poll") S(is, "set_input_state")
-    if (phone && (core_prims = dlsym(K.h, "retro_x3_prims"))) *core_prims = prims; else if (phone) printf("this core cannot show its shapes\n");
+    if (phone && (core_prims = dlsym(K.h, "retro_x3_prims"))) { void (**s)(int, int) = dlsym(K.h, "retro_x3_show"); *core_prims = prims; if (s) *s = show; } else if (phone) printf("this core cannot show its shapes\n");
     K.env(env_cb); K.vid(video_cb); K.as(sample_cb); K.ab(audio_cb); K.ip(poll_cb); K.is(input_cb); K.init(); struct retro_game_info g = { .path = game };
     if (!K.load(&g)) { printf("the emulator could not open %s\n", game); return 0; }
     K.port(0, RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2)); struct retro_system_av_info av; K.av(&av); rate = (int)av.timing.sample_rate; printf("game: %s, %.3f fps, sound %d Hz\n", game, av.timing.fps, rate); return 1;

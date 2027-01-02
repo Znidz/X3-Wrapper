@@ -23,7 +23,8 @@ static int land;                                                              /*
 /* ---- 1. the game's shapes. A shape is a list of 32-bit words: the first says what it is, others are places (x in the low half, y in the high half) */
 static struct { int digit, paused, words, mesh, dots, up, smear, x0, x1, y0, y1, lines; } P0, P1;      /* being counted; the last frame's */
 static float bx0 = 0, bx1 = 320, by0 = 0, by1 = 240;                            /* the part of the game's scene we enlarge to fill its picture: the web, with a margin */
-static float ub[4][4] = { { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 } }; static int shown_lag = 2;      /* the part used for the last few pictures: what we see now was drawn shown_lag steps ago */
+static float tb[4] = { 0, 320, 0, 240 };                                        /* where that part is going: bx0.. take it over at the start of each picture, and keep it until the next, so that a picture is all of one size */
+static float ub[4][4] = { { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 }, { 0, 320, 0, 240 } }; static int shown_lag = 2;      /* the part used for the last few pictures: what we see now is the one shown_lag pictures before the newest */
 static float txt_x = 160, txt_y = 120, txt_kx = 1, txt_ky = 1; static int lift; /* where messages go, and their size */
 static const uint8_t plen[256] = { [0x02] = 2, [0x20] = 3, 3, 3, 3, 6, 6, 6, 6, 4, 4, 4, 4, 8, 8, 8, 8, 5, 5, 5, 5, 8, 8, 8, 8, 7, 7, 7, 7, 11, 11, 11, 11, 2, 2, 2, 2, 2, 2, 2, 2, [0x50] = 3, 3, 3, 3, 3, 3, 3, 3,
     [0x60] = 2, 2, 2, 2, 3, 3, 3, 3, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 1, 2, 2, 2, 2 };        /* how many more words each command has */
@@ -34,16 +35,16 @@ static void bbox(uint32_t w) { int x = X_(w), y = Y_(w); if (x < P0.x0) P0.x0 = 
 /* The game leaves out web lines below its own screen's bottom edge, though it still sends the panels between them. We show that part, so
    low[] remembers the panels' corners down there; lines cut off at the edge are made whole, and missing ones go in where the score was. */
 /* The coloured pattern behind the game's menus is a wheel of panels that reaches far past its screen, which cuts it off. We take it out of the
-   game's picture and draw all of it ourselves, over the whole phone. The picture arrives two steps after its shapes, so we keep three sets. */
+   game's picture and draw all of it ourselves, over the whole phone. The picture is seen later than its shapes, so we keep three sets (see section 1b). */
 #define PANELS 2900
-static float wheel_[3][PANELS * 6][5]; static int n_[3], m_[3], w0, wheel_on, weave_on;     /* each corner: x, y, red, green, blue */
+static float solid, wheel_[3][PANELS * 6][6]; static int n_[3], m_[3], w0, wheel_on, weave_on;     /* each corner: x, y, red, green, blue, and 1 if it hides what is behind it, 0 if it adds to it (solid) */
 #define wheel(age) wheel_[(w0 + 3 - (age)) % 3]
 #define n_wheel(age) n_[(w0 + 3 - (age)) % 3]
 #define n_mesh(age) m_[(w0 + 3 - (age)) % 3]                                   /* the first so many corners are the pattern, the rest are rays and sparks */
 static uint32_t dim_[3];
 #define dim(age) dim_[(w0 + 3 - (age)) % 3]                                    /* in some scenes the game starts each picture with a dimmed copy of the last: this dim, 128 = as bright (0 = it does not) */
-static void corner(float x, float y, uint32_t c) { float *q = wheel(0)[n_wheel(0)++]; q[0] = x; q[1] = y; q[2] = (c & 255) / 255.f; q[3] = (c >> 8 & 255) / 255.f; q[4] = (c >> 16 & 255) / 255.f; }
-static void wheel_add(const uint32_t *p) { static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < 6; i++) { const uint32_t w = p[1 + o[i] * 2]; float x = (int16_t)w, y = (int16_t)(w >> 16); if (lift) { x = (x - bx0) * 320 / (bx1 - bx0); y = (y - by0) * 240 / (by1 - by0); } corner(x, y, p[o[i] * 2]); } n_mesh(0) = n_wheel(0); }
+static void corner(float x, float y, uint32_t c) { float *q = wheel(0)[n_wheel(0)++]; q[0] = x; q[1] = y; q[2] = (c & 255) / 255.f; q[3] = (c >> 8 & 255) / 255.f; q[4] = (c >> 16 & 255) / 255.f; q[5] = solid; }
+static void wheel_add(const uint32_t *p) { solid = 0; static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (n_wheel(0) + 6 > PANELS * 6) return; for (int i = 0; i < 6; i++) { const uint32_t w = p[1 + o[i] * 2]; float x = (int16_t)w, y = (int16_t)(w >> 16); if (lift) { x = (x - bx0) * 320 / (bx1 - bx0); y = (y - by0) * 240 / (by1 - by0); } corner(x, y, p[o[i] * 2]); } n_mesh(0) = n_wheel(0); }
 /* The console leaves out any triangle more than 1023 dots wide or 511 high, and our enlarging makes some that big. Those we draw whole. */
 static float huge_[3][60 * 6][5]; static int h_[3];
 #define huge(age) huge_[(w0 + 3 - (age)) % 3]
@@ -54,9 +55,10 @@ static int too_big(float (*q)[2], int nv) { for (int t = 0; t < nv - 2; t++) for
 #define BY 12
 static int inner(float x, float y) { return x >= BX + 2 && x <= 318 - BX && y >= BY + 2 && y <= 238 - BY; }
 /* Zap rays, sparks and the like: anything plain that goes past the picture's edge. Returns 1 if the game should not draw it */
+static int never(const uint32_t *p, int nv, int step) { float q[4][2]; for (int i = 0; i < nv; i++) { q[i][0] = (int16_t)p[1 + i * step]; q[i][1] = (int16_t)(p[1 + i * step] >> 16); } return too_big(q, nv); }      /* so big even before our enlarging that the console leaves it out: so must we */
 static int ray_add(const uint32_t *p, int nv, int step)
 {
-    float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= !inner(q[i][0], q[i][1]); }
+    if (never(p, nv, step)) return 0; solid = !(p[0] >> 25 & 1); float q[4][2]; int out = 0; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); out |= !inner(q[i][0], q[i][1]); }
     static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (!out) return 0; const int n = nv == 4 ? 6 : 3;
     if (too_big(q, nv) && n_huge(0) + 6 <= 60 * 6) { for (int i = 0; i < n; i++) { const uint32_t c = p[step == 2 && o[i] ? o[i] * 2 : 0]; float *v = huge(0)[n_huge(0)++]; v[0] = q[o[i]][0]; v[1] = q[o[i]][1]; for (int k = 0; k < 3; k++) v[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1; }
     if (n_wheel(0) + 6 > PANELS * 6) return 0; for (int i = 0; i < n; i++) corner(q[o[i]][0], q[o[i]][1], p[step == 2 && o[i] ? o[i] * 2 : 0]); return 0;
@@ -66,7 +68,7 @@ static int line_add(uint32_t a, uint32_t b, uint32_t ca, uint32_t cb)
 {
     const float x0 = rintf((X_(a) - bx0) * 320 / (bx1 - bx0)), y0 = rintf((Y_(a) - by0) * 240 / (by1 - by0)), x1 = rintf((X_(b) - bx0) * 320 / (bx1 - bx0)), y1 = rintf((Y_(b) - by0) * 240 / (by1 - by0));
     if (inner(x0, y0) && inner(x1, y1)) return 0;
-    const float w = .64f, dx = fabsf(x1 - x0) < fabsf(y1 - y0) ? w : 0, dy = dx ? 0 : w; const int big = fabsf(x1 - x0) >= 1023 || fabsf(y1 - y0) >= 511; const float ex = dx ? 0 : x1 > x0 ? w : -w, ey = dx ? y1 > y0 ? w : -w : 0;      /* one dot thick, and it covers its last dot too */
+    if (abs(X_(a) - X_(b)) >= 1023 || abs(Y_(a) - Y_(b)) >= 511) return 0; solid = !(ca >> 25 & 1); const float w = .64f, dx = fabsf(x1 - x0) < fabsf(y1 - y0) ? w : 0, dy = dx ? 0 : w; const int big = fabsf(x1 - x0) >= 1023 || fabsf(y1 - y0) >= 511; const float ex = dx ? 0 : x1 > x0 ? w : -w, ey = dx ? y1 > y0 ? w : -w : 0;      /* one dot thick, and it covers its last dot too */
     const float ox = dx ? .18f : 0, oy = dx ? 0 : .18f, X0 = x0 + ox, Y0 = y0 + oy, X1 = x1 + ex + ox, Y1 = y1 + ey + oy, q[6][2] = { { X0, Y0 }, { X1, Y1 }, { X0 + dx, Y0 + dy }, { X1, Y1 }, { X1 + dx, Y1 + dy }, { X0 + dx, Y0 + dy } }; static const int e[6] = { 0, 1, 0, 1, 1, 0 };
     if (big) { if (n_huge(0) + 6 > 60 * 6) return 0; for (int i = 0; i < 6; i++) { const uint32_t c = e[i] ? cb : ca; float *v = huge(0)[n_huge(0)++]; v[0] = q[i][0]; v[1] = q[i][1]; for (int k = 0; k < 3; k++) v[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1; }
     if (n_wheel(0) + 6 <= PANELS * 6) for (int i = 0; i < 6; i++) corner(q[i][0], q[i][1], e[i] ? cb : ca); return 0;
@@ -93,25 +95,26 @@ static int page_get(uint32_t page, uint32_t clut, const uint16_t *vram)
 static void page_bind(int k) { if (!page_[k].tex) { gGenTextures(1, &page_[k].tex); page_[k].dirty = 1; } bind(0, page_[k].tex); if (page_[k].dirty) { page_[k].dirty = 0; gTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, page_[k].px); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); gTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); } }
 #define SPRITES 600
 struct spv { float x, y, u, v, r, g, b, f, a; };                              /* a corner. f, a: how the see-through dots mix: f times ours, plus 1 - a times what was there */
-static struct sprites { int n; short page[SPRITES]; struct spv v[SPRITES * 6]; } spr_[3], msg_;
+static struct sprites { int n, at[SPRITES]; short page[SPRITES]; struct spv v[SPRITES * 6]; } spr_[3], msg_;
 #define spr(age) spr_[(w0 + 3 - (age)) % 3]
 static void sprite_add(struct sprites *S, const uint32_t *p, int nv, int step, const float (*q)[2], const uint16_t *vram)
 {
     static const int o[6] = { 0, 1, 2, 1, 3, 2 }; if (S->n >= SPRITES || (nv == 4 ? 0 : 1)) { if (S->n >= SPRITES) return; } const uint32_t page = p[2 + step] >> 16; const int k = page_get(page, p[2] >> 16 & 0x7fff, vram); if (k < 0) return;
-    static const float F_[4] = { .5f, 1, 1, .25f }, A_[4] = { .5f, 0, 0, 0 }; const int semi = p[0] >> 25 & 1, mode = page >> 5 & 3, raw = p[0] >> 24 & 1; if (semi && mode == 2) return; S->page[S->n] = k; struct spv *v = S->v + S->n++ * 6;
+    static const float F_[4] = { .5f, 1, 1, .25f }, A_[4] = { .5f, 0, 0, 0 }; const int semi = p[0] >> 25 & 1, mode = page >> 5 & 3, raw = p[0] >> 24 & 1; if (semi && mode == 2) return; S->page[S->n] = k; S->at[S->n] = n_wheel(0); struct spv *v = S->v + S->n++ * 6;
     for (int i = 0; i < 6; i++) { const int j = nv == 4 ? o[i] : i < 3 ? i : 2; const uint32_t c = raw ? 0x808080 : p[step == 3 ? j * 3 : 0], w = p[2 + j * step]; v[i] = (struct spv){ q[j][0], q[j][1], ((w & 255) + .02f) / 256, ((w >> 8 & 255) + .02f) / 256, (c & 255) / 128.f, (c >> 8 & 255) / 128.f, (c >> 16 & 255) / 128.f, semi ? F_[mode] : 1, semi ? A_[mode] : 1 }; }
 }
 static void pic_add(const uint32_t *p, int nv, int step, const uint16_t *vram)      /* only if it goes past the edge of the picture, but not if it is all on the far side of it */
 {
     float q[4][2], x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < nv; i++) { q[i][0] = ((int16_t)p[1 + i * step] - bx0) * 320 / (bx1 - bx0); q[i][1] = ((int16_t)(p[1 + i * step] >> 16) - by0) * 240 / (by1 - by0); if (q[i][0] < x0) x0 = q[i][0]; if (q[i][0] > x1) x1 = q[i][0]; if (q[i][1] < y0) y0 = q[i][1]; if (q[i][1] > y1) y1 = q[i][1]; }
-    if (inner(x0, y0) && inner(x1, y1)) return; sprite_add(&spr(0), p, nv, step, (const float (*)[2])q, vram);
+    if ((inner(x0, y0) && inner(x1, y1)) || never(p, nv, step)) return; sprite_add(&spr(0), p, nv, step, (const float (*)[2])q, vram);
 }
-static void sprites_draw(const struct sprites *S, float a, float b, float c, float d, float bright)
+static void sprites_part(const struct sprites *S, int from, int to, float a, float b, float c, float d, float bright)
 {
-    if (!S->n) return; gUseProgram(pr_pic); gUniform4f(U(pr_pic, "fit"), a, b, c, d); gUniform1f(U(pr_pic, "bright"), bright); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); gEnableVertexAttribArray(1); gEnableVertexAttribArray(2);
+    if (from >= to) return; gUseProgram(pr_pic); gUniform4f(U(pr_pic, "fit"), a, b, c, d); gUniform1f(U(pr_pic, "bright"), bright); gEnable(GL_BLEND); gBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); gEnableVertexAttribArray(1); gEnableVertexAttribArray(2);
     gVertexAttribPointer(0, 4, GL_FLOAT, 0, sizeof *S->v, S->v); gVertexAttribPointer(1, 3, GL_FLOAT, 0, sizeof *S->v, &S->v->r); gVertexAttribPointer(2, 2, GL_FLOAT, 0, sizeof *S->v, &S->v->f);
-    for (int i = 0; i < S->n;) { int n = 1; while (i + n < S->n && S->page[i + n] == S->page[i]) n++; page_bind(S->page[i]); gDrawArrays(GL_TRIANGLES, i * 6, n * 6); i += n; } gDisableVertexAttribArray(1); gDisableVertexAttribArray(2);
+    for (int i = from; i < to;) { int n = 1; while (i + n < to && S->page[i + n] == S->page[i]) n++; page_bind(S->page[i]); gDrawArrays(GL_TRIANGLES, i * 6, n * 6); i += n; } gDisableVertexAttribArray(1); gDisableVertexAttribArray(2);
 }
+static void sprites_draw(const struct sprites *S, float a, float b, float c, float d, float bright) { sprites_part(S, 0, S->n, a, b, c, d, bright); }
 /* Messages ("Collect powerups"). We take the letters out of the game's picture and let them fly out of the web, to float in the free space below it. */
 static struct { uint32_t sum; int age, gone; float mx, my, hh; struct sprites s; } M; static uint32_t msg_sum; static float msg_y; static uint32_t now_page; static struct sprites life;      /* the game's own picture of a life */
 static void letter_add(const uint32_t *p, int nv, int step, const uint16_t *vram) { float q[4][2]; for (int i = 0; i < nv; i++) { q[i][0] = (int16_t)p[1 + i * step]; q[i][1] = (int16_t)(p[1 + i * step] >> 16); msg_sum = msg_sum * 31 + (p[2 + i * step] & 0xffff); } sprite_add(&msg_, p, nv, step, (const float (*)[2])q, vram); }
@@ -124,12 +127,12 @@ static void msg_step(void)                                                    /*
 static void dot_add(uint32_t c, uint32_t w)
 {
     const float x = ((int16_t)w - bx0) * 320 / (bx1 - bx0), y = ((int16_t)(w >> 16) - by0) * 240 / (by1 - by0); if (inner(x, y) || n_wheel(0) + 6 > PANELS * 6) return;
-    const float a = .9f; corner(x, y, c); corner(x + a, y, c); corner(x, y + a, c); corner(x + a, y, c); corner(x + a, y + a, c); corner(x, y + a, c);
+    solid = 1; const float a = .9f; corner(x, y, c); corner(x + a, y, c); corner(x, y + a, c); corner(x + a, y, c); corner(x + a, y + a, c); corner(x, y + a, c);
 }
 /* The Configuration screen's pattern is 320 upright lines and 240 level ones, each shading from one colour to another. We carry it on in mirror image. */
 static void weave_add(uint32_t c, float x0, float y0, float x1, float y1, uint32_t c0, uint32_t c1)
 {
-    (void)c; const int across = y0 != y1;          /* an upright line? */
+    (void)c; solid = 0; const int across = y0 != y1;          /* an upright line? */
     for (int k = -2; k <= 2; k++) { if (n_wheel(0) + 6 > PANELS * 6) return; float a0 = x0, b0 = y0, a1 = x1, b1 = y1; const int m = k & 1;
         if (land) { a0 = (m ? 320 - x0 : x0) + k * 320; a1 = (m ? 320 - x1 : x1) + k * 320; } else { b0 = (m ? 240 - y0 : y0) + k * 240; b1 = (m ? 240 - y1 : y1) + k * 240; }
         const float w = across ? (land && m ? -1 : 1) : 0, h = across ? 0 : (!land && m ? -1 : 1);
@@ -142,7 +145,7 @@ static uint32_t low[24], edge[8][2], webcol; static int nlow, nedge;
 static uint32_t whole_line(uint32_t in, uint32_t cut) { if (Y_(cut) != 239) return cut; const float dx = X_(cut) - X_(in), dy = Y_(cut) - Y_(in); float best = 3; uint32_t r = cut; for (int i = 0; i < nlow; i++) { const float ex = X_(low[i]) - X_(in), ey = Y_(low[i]) - Y_(in), off = fabsf(ex * dy - ey * dx) / (sqrtf(dx * dx + dy * dy) + .1f); if (ex * dx + ey * dy > 0 && off < best) { best = off; r = low[i]; } } return r; }
 /* Video feedback, as behind GAME OVER: the game draws its last picture again, turned and a little bigger, under the new one. Its copy stops at the edge of its
    screen. We work out the turn from where the corners go, and main.c does the same to the whole of ours. */
-static struct feed { int any, on, soft, n; double s[11]; float m[6], gain; } feed_[3];     /* any: the game drew something in this step. soft: it drew a picture of its picture, so soften the edge at least. m: new x = m0 x + m1 y + m2, new y = m3 x + m4 y + m5 */
+static struct feed { int any, on, soft, n; double s[13]; float m[6], gain, x0, x1, y0, y1; } feed_[3];     /* any: the game drew something in this step. soft: it drew a picture of its picture, so soften the edge at least. m: new x = m0 x + m1 y + m2, new y = m3 x + m4 y + m5 */
 #define feed(age) feed_[(w0 + 3 - (age)) % 3]
 static int org[2][2] = { { 0, 0 }, { 0, 256 } }, org_at;                       /* where in video memory the game's two pictures are */
 static void org_add(uint32_t w) { const int x = w & 1023, y = w >> 10 & 511; if (x % 64 || (org[0][0] == x && org[0][1] == y) || (org[1][0] == x && org[1][1] == y)) return; org[org_at][0] = x; org[org_at][1] = y; org_at ^= 1; }
@@ -152,45 +155,53 @@ static void feed_add(const uint32_t *p, int nv, int step)
     for (int i = 0; i < nv; i++) { s[i][0] = px + (p[2 + i * step] & 255); s[i][1] = py + (p[2 + i * step] >> 8 & 255); mx += s[i][0]; my += s[i][1]; } mx /= nv; my /= nv;
     for (k = 0; k < 2 && !(mx >= org[k][0] && mx < org[k][0] + 320 && my >= org[k][1] && my < org[k][1] + 240); k++) {} if (k == 2) return;      /* not from one of the pictures */
     static const float F_[4] = { .5f, 1, 0, .25f }; float g = 0; for (int i = 0; i < nv; i++) { const uint32_t c = p[0] >> 24 & 1 ? 0x808080 : p[step == 3 ? i * 3 : 0]; g += ((c & 255) + (c >> 8 & 255) + (c >> 16 & 255)) / 384.f / nv; } if (p[0] >> 25 & 1) g *= F_[page >> 5 & 3];
-    for (int i = 0; i < nv; i++) { const double x = s[i][0] - org[k][0], y = s[i][1] - org[k][1], a = X_(p[1 + i * step]), b = Y_(p[1 + i * step]); const double v[11] = { x * x, x * y, y * y, x, y, a * x, a * y, a, b * x, b * y, b }; for (int q = 0; q < 11; q++) f->s[q] += v[q]; } f->n += nv; f->gain += g * nv;
+    for (int i = 0; i < nv; i++) { const double x = s[i][0] - org[k][0], y = s[i][1] - org[k][1], a = X_(p[1 + i * step]), b = Y_(p[1 + i * step]); const double v[13] = { x * x, x * y, y * y, x, y, a * x, a * y, a, b * x, b * y, b, a * a, b * b }; for (int q = 0; q < 13; q++) f->s[q] += v[q]; if (!(f->n + i)) { f->x0 = f->x1 = x; f->y0 = f->y1 = y; } f->x0 = fminf(f->x0, x); f->x1 = fmaxf(f->x1, x); f->y0 = fminf(f->y0, y); f->y1 = fmaxf(f->y1, y); } f->n += nv; f->gain += g * nv;
 }
 static void feed_step(void)                                                   /* the turn that fits all the corners best */
 {
-    struct feed *f = &feed(0); if (f->n < 4) return; const double n = f->n, *s = f->s, xm = s[3] / n, ym = s[4] / n, xx = s[0] / n - xm * xm, xy = s[1] / n - xm * ym, yy = s[2] / n - ym * ym, det = xx * yy - xy * xy; if (xx < 1600 || yy < 900 || det < .2 * xx * yy) return;
-    for (int k = 0; k < 2; k++) { const double *t = s + 5 + k * 3, am = t[2] / n, ax = t[0] / n - am * xm, ay = t[1] / n - am * ym; float *m = f->m + k * 3; m[0] = (ax * yy - ay * xy) / det; m[1] = (ay * xx - ax * xy) / det; m[2] = am - m[0] * xm - m[1] * ym; }
+    struct feed *f = &feed(0); if (f->n < 4 || f->x1 - f->x0 < 180 || f->y1 - f->y0 < 140) return; const double n = f->n, *s = f->s, xm = s[3] / n, ym = s[4] / n, xx = s[0] / n - xm * xm, xy = s[1] / n - xm * ym, yy = s[2] / n - ym * ym, det = xx * yy - xy * xy; if (xx < 1600 || yy < 900 || det < .2 * xx * yy) return;
+    for (int k = 0; k < 2; k++) { const double *t = s + 5 + k * 3, am = t[2] / n, aa = s[11 + k] / n - am * am, ax = t[0] / n - am * xm, ay = t[1] / n - am * ym; float *m = f->m + k * 3; m[0] = (ax * yy - ay * xy) / det; m[1] = (ay * xx - ax * xy) / det; m[2] = am - m[0] * xm - m[1] * ym; if (aa - m[0] * ax - m[1] * ay > 20) return; }      /* it bends, or there are several: leave it */
     const float size = f->m[0] * f->m[4] - f->m[1] * f->m[3]; f->gain = clampf(f->gain / n, 0, .985f); f->on = size > .4f && size < 2.5f && f->gain > .2f;
 }
 /* The warp triangles you have collected: small pyramids, red at the top, green below and white in the middle. The game shows them at the top right of its
    own picture, which our enlarging pushes into the web's space or off the screen. So we take them out, and draw them up by the score. */
 #define WARPS (48 * 3)
-static struct { float v[2][WARPS][5]; int n[2], now, gone; } warp = { .gone = 99 };      /* being collected; the last whole set */
+static struct { float v[2][WARPS][5]; int n[2], now, gone, ok, calm, bad; float top, tall; } warp = { .gone = 99 };      /* being collected; the last whole set. ok: sure it is them, as something of their colours has stood still there beside a web. Other things are green too, such as the path of a bonus round */
 static int warp_hue(uint32_t c) { const int r = c & 255, g = c >> 8 & 255, b = c >> 16 & 255, m = r > g ? r > b ? r : b : g > b ? g : b; if (m < 80) return 0; if (r * 10 > m * 7 && g * 10 > m * 7 && b * 10 > m * 7) return 4; if (b * 2 > m) return 0; return r == m && g * 2 < m ? 1 : g == m && r * 2 < m ? 2 : 0; }
 static int warp_add(const uint32_t *p, int nv)                                /* 1 = it is part of one */
 {
-    int hues = 0; for (int i = 0; i < nv; i++) { const int h = warp_hue(p[i * 2]), x = X_(p[1 + i * 2]), y = Y_(p[1 + i * 2]); if (!h || x < 170 || x > 340 || y < 0 || y > 90) return 0; hues |= h; for (int k = 0; k < i; k++) if (abs(x - X_(p[1 + k * 2])) > 60 || abs(y - Y_(p[1 + k * 2])) > 60) return 0; }
+    int hues = 0; for (int i = 0; i < nv; i++) { const int h = warp_hue(p[i * 2]), x = X_(p[1 + i * 2]), y = Y_(p[1 + i * 2]); if (!h || x < 170 || x > 340 || y < 0 || y > 90 || (warp.ok && (y < warp.top - 6 || y > warp.top + warp.tall + 6))) return 0; hues |= h; for (int k = 0; k < i; k++) if (abs(x - X_(p[1 + k * 2])) > 60 || abs(y - Y_(p[1 + k * 2])) > 60) return 0; }
     static const int o[6] = { 0, 1, 2, 1, 3, 2 }; int *n = &warp.n[warp.now]; const int m = nv == 4 ? 6 : 3; if (!(hues & (hues - 1)) || *n + m > WARPS) return 0;
-    for (int i = 0; i < m; i++) { float *q = warp.v[warp.now][(*n)++]; const uint32_t c = p[o[i] * 2], w = p[1 + o[i] * 2]; q[0] = X_(w); q[1] = Y_(w); for (int k = 0; k < 3; k++) q[2 + k] = (c >> 8 * k & 255) / 255.f; } return 1;
+    for (int i = 0; i < m; i++) { float *q = warp.v[warp.now][(*n)++]; const uint32_t c = p[o[i] * 2], w = p[1 + o[i] * 2]; q[0] = X_(w); q[1] = Y_(w); for (int k = 0; k < 3; k++) q[2 + k] = (c >> 8 * k & 255) / 255.f; } return warp.ok;
 }
-static void warp_step(void) { if (warp.n[warp.now]) { warp.now ^= 1; warp.gone = 0; } else warp.gone++; warp.n[warp.now] = 0; }
+static void warp_step(void)
+{
+    const int n = warp.n[warp.now]; if (n) { float y0 = 1e9, y1 = -1e9; for (int i = 0; i < n; i++) { const float y = warp.v[warp.now][i][1]; y0 = fminf(y0, y); y1 = fmaxf(y1, y); }
+        const int same = y1 - y0 > 8 && y1 - y0 < 50 && fabsf(y0 - warp.top) < 6 && fabsf(y1 - y0 - warp.tall) < 8; if (same) { warp.calm++; warp.bad = 0; warp.top += (y0 - warp.top) * .1f; warp.tall += (y1 - y0 - warp.tall) * .1f; } else if (!warp.ok || ++warp.bad > 10) { warp.calm = warp.ok = warp.bad = 0; warp.top = y0; warp.tall = y1 - y0; }
+        if (warp.calm > 15 && P0.lines >= 8) warp.ok = 1; if (same || !warp.ok) warp.now ^= 1; warp.gone = 0; } else if (++warp.gone > 4) warp.calm = warp.ok = 0;
+    warp.n[warp.now] = 0;
+}
 /* x, y: the top corner, in units; the right one if right = 1. h: how high */
 static int SW, SH; static float un;
 static void warp_draw(float x, float y, float h, int right)
 {
-    const int w = warp.now ^ 1, n = warp.n[w]; if (!n || warp.gone > 4) return; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < n; i++) { const float *q = warp.v[w][i]; x0 = fminf(x0, q[0]); x1 = fmaxf(x1, q[0]); y0 = fminf(y0, q[1]); y1 = fmaxf(y1, q[1]); }
+    const int w = warp.now ^ 1, n = warp.n[w]; if (!n || !warp.ok) return; float x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (int i = 0; i < n; i++) { const float *q = warp.v[w][i]; x0 = fminf(x0, q[0]); x1 = fmaxf(x1, q[0]); y0 = fminf(y0, q[1]); y1 = fmaxf(y1, q[1]); }
     static float tall = 1; tall += (fmaxf(y1 - y0, 8) - tall) * (tall < 2 ? 1 : .05f); const float k = h / tall * un, l = x * un - (right ? x1 : x0) * k, t = y * un - y0 * k;      /* an even size, though they turn */
     gUseProgram(pr_wheel); gUniform4f(U(pr_wheel, "fit"), 2 * k / SW, -2 * k / SH, 2 * l / SW - 1, 1 - 2 * t / SH); gDisable(GL_BLEND); gEnableVertexAttribArray(1); gVertexAttribPointer(0, 2, GL_FLOAT, 0, 20, warp.v[w]); gVertexAttribPointer(1, 3, GL_FLOAT, 0, 20, &warp.v[w][0][2]); gDrawArrays(GL_TRIANGLES, 0, n);
     gDisableVertexAttribArray(1); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
+static void set_step(void); static void set_place(uint32_t w);
 static void prims(uint32_t *d, int n, const uint16_t *vram)
 {
     for (int i = 0; i < n;) {
-        uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60)) { const int m = chain(p, n - i); if (!m) return; i += m; continue; } if ((c >= 0x80 && c < 0xe0) || i + l > n) return;
+        uint32_t *p = d + i; const int c = p[0] >> 24, l = 1 + plen[c]; if ((c >= 0x48 && c < 0x50) || (c >= 0x58 && c < 0x60)) { set_step(); const int m = chain(p, n - i); if (!m) return; i += m; continue; } if ((c >= 0x80 && c < 0xe0) || i + l > n) return;
+        if (c == 0xe3) set_place(p[0]); if (c >= 0x20 && c < 0x80) set_step();
         if ((c == 0x50 || c == 0x52) && (c == 0x50 ? X_(p[1]) == X_(p[3]) && Y_(p[3]) - Y_(p[1]) == 240 : Y_(p[1]) == Y_(p[3]) && X_(p[3]) - X_(p[1]) == 320)) { P0.up++; if (weave_on) { weave_add(c, X_(p[1]), Y_(p[1]), X_(p[3]), Y_(p[3]), p[0], p[2]); memset(p, 0, l * 4); } }
         else if (c == 0x3a && ++P0.mesh && wheel_on) { wheel_add(p); memset(p, 0, l * 4); }
         else if (c >= 0x20 && c < 0x40) {                                          /* a triangle or a four-sided shape */
             const int step = 1 + !!(c & 4) + !!(c & 16), nv = c & 8 ? 4 : 3, page = c & 4 ? p[2 + step] >> 16 & 0x1ff : 0; const int cover = nv == 4 && X_(p[1]) <= 0 && Y_(p[1]) <= 0 && X_(p[1 + 3 * step]) >= 319 && Y_(p[1 + 3 * step]) >= 239; if (lift && step == 2 && (c & 20) == 16 && warp_add(p, nv)) { memset(p, 0, l * 4); i += l; continue; } if (lift && !(c & 4) && !cover && ray_add(p, nv, step)) { memset(p, 0, l * 4); i += l; continue; }
             if (lift && page == 0xb0 && (p[2] >> 8 & 255) >= 128) { letter_add(p, nv, step, vram); memset(p, 0, l * 4); i += l; continue; }      /* a letter of a message */
-            if (lift && c & 4 && page != 0xb0 && (c & 0xfc) != 0x3c && !cover) pic_add(p, nv, step, vram);
+            if (lift && c & 4 && page != 0xb0 && ((c & 0xfc) != 0x3c || P1.lines < 8) && !cover) pic_add(p, nv, step, vram);
             if (!lift && c & 4 && (page >> 7 & 3) == 2) feed_add(p, nv, step);
             if (c == 0x3c) { static const int o[5] = { 0, 1, 3, 2, 0 }; for (int k = 0; k < 4; k++) { const uint32_t a = p[1 + o[k] * 3], b = p[1 + o[k + 1] * 3]; if (Y_(a) > 239 && Y_(a) < 420) { if (nlow < 24) low[nlow++] = a; bbox(a); if (Y_(b) > 239 && nedge < 8) { edge[nedge][0] = a; edge[nedge++][1] = b; } } } }
             if (lift && page == 0xb0) for (int k = 0; k < nv; k++) p[1 + k * step] = XY(txt_x + (X_(p[1 + k * step]) - 160) * txt_kx, txt_y + (Y_(p[1 + k * step]) - 120) * txt_ky);      /* a letter of a message */
@@ -210,15 +221,37 @@ static void prims(uint32_t *d, int n, const uint16_t *vram)
         i += l;
     }
 }
-static void prims_start(void) { memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; memset(&feed(0), 0, sizeof feed(0)); n_wheel(0) = n_mesh(0) = n_huge(0) = spr(0).n = 0; if (P1.digit) life.n = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); }
 /* On a very tall phone the wheel can just miss the corners, so we give its rim (the last 16 of 256 panels) one more ring, shading back inwards */
 static void wheel_rim(void)
 {
-    if (n_wheel(0) != 256 * 6) return; float (*w)[5] = wheel(0); const float cx = w[1][0], cy = w[1][1];
-    for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][5]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 12); }
+    if (n_wheel(0) != 256 * 6) return; float (*w)[6] = wheel(0); const float cx = w[1][0], cy = w[1][1];
+    for (int q = 240; q < 256; q++) { static const int in[4] = { 1, 1, 4, 4 }; float v[4][6]; for (int i = 0; i < 4; i++) { const float *a = w[q * 6 + (i < 2 ? 0 : 2)], g = i & 1 ? 1.7f : 1; v[i][0] = cx + (a[0] - cx) * g; v[i][1] = cy + (a[1] - cy) * g; memcpy(v[i] + 2, i & 1 ? w[q * 6 + in[i]] + 2 : a + 2, 16); }
         static const int o[6] = { 0, 1, 2, 1, 3, 2 }; for (int i = 0; i < 6; i++) memcpy(w[n_wheel(0)++], v[o[i]], sizeof v[0]); }
 }
-static void prims_end(void) { wheel_rim(); feed_step(); warp_step(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+/* 1b. Which shapes belong to which picture. In a busy scene, such as a bonus round, the game draws a new picture only every second or third step. So a set
+   of shapes lasts from one picture to the next, however many steps that takes, and we show the set of the picture now on the screen. The game draws into two
+   places in turn, and the core tells us which of them it shows (show). */
+static int set_n, set_seen = -1, set_at[3] = { -1, -1, -1 }, set_open, step_new, idle, spot = -1, places, can_show, show_new;
+static int place_of(unsigned x, unsigned y) { return x / 64 | (y >= 240) << 4; }
+static void set_end(void) { if (!set_open) return; set_open = 0; wheel_rim(); feed_step(); warp_step(); msg_step(); P1 = P0; lift = phone && P1.digit; wheel_on = P1.mesh >= 40; weave_on = !P1.digit && P1.up >= 500; n_spark = !P1.digit && P1.dots == 64 ? 64 : 0; }
+static void set_begin(void)
+{
+    set_end(); set_open = 1; set_n++; if (set_seen >= 0 && can_show) shown_lag = set_n - set_seen > 2 ? 2 : set_n - set_seen; bx0 = tb[0]; bx1 = tb[1]; by0 = tb[2]; by1 = tb[3];
+    memset(&P0, 0, sizeof P0); P0.x0 = P0.y0 = 999; P0.x1 = P0.y1 = -999; nlow = nedge = 0; webcol = 0; w0 = (w0 + 1) % 3; memset(&feed(0), 0, sizeof feed(0)); n_wheel(0) = n_mesh(0) = n_huge(0) = spr(0).n = 0; if (P1.digit) life.n = 0; dim(0) = 0; memmove(ub[1], ub[0], sizeof ub[0] * 3); const float b[4] = { lift ? bx0 : 0, lift ? bx1 : 320, lift ? by0 : 0, lift ? by1 : 240 }; memcpy(ub[0], b, sizeof b); set_at[w0] = spot;
+}
+/* before each shape: does it start a new picture? */
+static void set_step(void)
+{
+    if (!can_show) return; if (!set_open || (spot >= 0 && spot != set_at[w0]) || (step_new && set_seen == set_n) || idle > 12) set_begin(); step_new = idle = 0;
+}
+static void set_place(uint32_t w) { const int p = place_of(w & 1023, w >> 10 & 511); if (places >> p & 1) spot = p; }      /* somewhere never shown is not a picture */
+static void show(int x, int y)
+{
+    const int p = place_of(x & 1023, y & 511); can_show = 1; if (!(places >> p & 1)) { places |= 1 << p; if (spot < 0) spot = p; }
+    for (int a = 0; a < 3 && a < set_n; a++) if (set_at[(w0 + 3 - a) % 3] == p) { if (!a) set_end(); if (set_seen != set_n - a) show_new = 1; set_seen = set_n - a; shown_lag = a; return; }
+}
+static void prims_start(void) { step_new = 1; if (!can_show) { set_begin(); show_new = 1; } }
+static void prims_end(void) { if (!can_show) set_end(); else if (++idle == 12) { set_begin(); set_end(); set_seen = set_n; shown_lag = 0; show_new = 1; } else if (idle > 1 && M.s.n) M.age++; }
 
 /* ---- 2. where everything goes. Sizes of buttons and text are in units: the short side of the screen is 400 units */
 static int SW = 640, SH = 480; static float un = 1, uw = 640, uh = 480, in_t, in_l;       /* the screen; pixels in a unit; the screen in units; the room the camera's cut-out takes */
@@ -236,21 +269,21 @@ static void view_size(void)
     uw = SW / un; uh = pad_top / un; if (uw < 1) uw = 1;
     b_menu = (struct btn){ uw - 62 - in_l * .4f, in_t + 8, 54, 40 }; b_auto = (struct btn){ 12 + in_l, uh - 68, 104, 54 }; b_zap = (struct btn){ uw - 116 - in_l * .4f, uh - 68, 104, 54 };
 }
-static void rec_view(float *b, int what) { if (!what) memcpy(b, ub[shown_lag], sizeof ub[0]); else if (what == 2) { b[0] = bx0; b[1] = bx1; b[2] = by0; b[3] = by1; } else { bx0 = b[0]; bx1 = b[1]; by0 = b[2]; by1 = b[3]; for (int i = 0; i < 4; i++) memcpy(ub[i], b, sizeof ub[0]); } }
+static void rec_view(float *b, int what) { if (!what) memcpy(b, ub[shown_lag], sizeof ub[0]); else if (what == 2) { memcpy(b, tb, sizeof tb); } else { memcpy(tb, b, sizeof tb); bx0 = b[0]; bx1 = b[1]; by0 = b[2]; by1 = b[3]; for (int i = 0; i < 4; i++) memcpy(ub[i], b, sizeof ub[0]); } }
 static float preview_top(void) { return in_t + (uh - in_t) * (land ? .5f : .56f); }      /* while trying an effect the list begins here, and the picture is above it */
 static void view(int stepped)
 {
     const int play = ingame > .3f && P1.digit && !whole, zoom = play && O[O_PIC].v; const float W = SW, H = previewing ? preview_top() * un : pad_top; static int gone;
     float x0 = 0, x1 = 320, y0 = 0, y1 = 240; gone = playing_ && P1.lines >= 8 ? 0 : gone + stepped;
     if (zoom && gone < 25) {
-        x0 = P1.x0; x1 = P1.x1; y0 = P1.y0; y1 = P1.y1; if (P1.lines < 8 || x1 - x0 > 700 || y1 - y0 > 500 || gone) { x0 = bx0; x1 = bx1; y0 = by0; y1 = by1; }
+        x0 = P1.x0; x1 = P1.x1; y0 = P1.y0; y1 = P1.y1; if (P1.lines < 8 || x1 - x0 > 700 || y1 - y0 > 500 || gone) { x0 = tb[0]; x1 = tb[1]; y0 = tb[2]; y1 = tb[3]; }
         else { float mx = (x1 - x0) * .075f + 4, my = (y1 - y0) * .075f + 4; x0 -= mx; x1 += mx; y0 -= my; y1 += my; if (x1 - x0 < 150) { mx = (x0 + x1) / 2; x0 = mx - 75; x1 = mx + 75; } if (y1 - y0 < 110) { my = (y0 + y1) / 2; y0 = my - 55; y1 = my + 55; } }
     }
-    if (stepped && !previewing) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; bx0 += (x0 - bx0) * (x0 < bx0 ? r : q); bx1 += (x1 - bx1) * (x1 > bx1 ? r : q); by0 += (y0 - by0) * (y0 < by0 ? r : q); by1 += (y1 - by1) * (y1 > by1 ? r : q); }
+    if (stepped && !previewing) { const float q = view_snap ? 1 : .06f, r = view_snap ? 1 : .25f; tb[0] += (x0 - tb[0]) * (x0 < tb[0] ? r : q); tb[1] += (x1 - tb[1]) * (x1 > tb[1] ? r : q); tb[2] += (y0 - tb[2]) * (y0 < tb[2] ? r : q); tb[3] += (y1 - tb[3]) * (y1 > tb[3] ? r : q); }
     /* the room for the web, in pixels */
     const int touchy = !flippad() && !previewing; float ry = in_t * un, rh = H - ry; if (play) { if (land) { rh = H; ry = 0; } else { ry = (in_t + 78) * un; rh = H - ry - (touchy ? 74 : 4) * un; } }
     /* pixels for each step of the game's scene: the same across and down, so a circle stays a circle */
-    static float sc, mid_y; const float bw = bx1 - bx0, bh = by1 - by0, want = W / bw < rh / bh ? W / bw : rh / bh, q = view_snap ? 1 : stepped ? .2f : 0; sc += (want - sc) * q; mid_y += (ry + rh / 2 - mid_y) * q; view_snap = 0;
+    static float sc, mid_y; const float bw = tb[1] - tb[0], bh = tb[3] - tb[2], want = W / bw < rh / bh ? W / bw : rh / bh, q = view_snap ? 1 : stepped ? .2f : 0; sc += (want - sc) * q; mid_y += (ry + rh / 2 - mid_y) * q; view_snap = 0;
     const float *u = ub[shown_lag]; vsx = sc * (u[1] - u[0]) / 320; vsy = sc * (u[3] - u[2]) / 240; vox = W / 2 - 160 * vsx; voy = mid_y - 120 * vsy;
     map_[0] = W / (320 * vsx); map_[1] = SH / (240 * vsy); map_[2] = -vox / (320 * vsx); map_[3] = -voy / (240 * vsy);
     txt_kx = clampf(W * .95f / 300, 0, H * .8f / 240) / vsx; txt_ky = txt_kx * vsx / vsy; txt_x = 160; txt_y = 120;

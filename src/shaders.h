@@ -55,8 +55,8 @@ static const char *FS_MIX = HEAD GAME
 " gl_FragColor=vec4(o,1.0); }";
 
 /* The pattern behind the game's menus, on a phone: coloured panels, added together. fit turns places in the game's picture into places on the screen. */
-static const char *VS_WHEEL = "attribute vec2 p; attribute vec3 c; varying vec3 k; uniform vec4 fit; void main(){ k=c; gl_Position=vec4(p*fit.xy+fit.zw,0.0,1.0); }";
-static const char *FS_WHEEL = "#ifdef GL_ES\nprecision mediump float;\n#endif\nvarying vec3 k; void main(){ gl_FragColor=vec4(k,1.0); }";
+static const char *VS_WHEEL = "attribute vec2 p; attribute vec4 c; varying vec4 k; uniform vec4 fit; void main(){ k=c; gl_Position=vec4(p*fit.xy+fit.zw,0.0,1.0); }";
+static const char *FS_WHEEL = "#ifdef GL_ES\nprecision mediump float;\n#endif\nvarying vec4 k; void main(){ gl_FragColor=k; }";
 static const char *VS_PIC = "attribute vec4 p; attribute vec3 c; attribute vec2 m; varying vec2 v; varying vec3 k; varying vec2 b; uniform vec4 fit; void main(){ v=p.zw; k=c; b=m; gl_Position=vec4(p.xy*fit.xy+fit.zw,0.0,1.0); }";
 static const char *FS_PIC = HEAD "uniform sampler2D cur; uniform float bright; varying vec3 k; varying vec2 b; void main(){ vec4 t=texture2D(cur,v); if(t.a<0.2) discard; float s=step(t.a,0.75); gl_FragColor=vec4(min(t.rgb*k,1.0)*mix(1.0,b.x,s)*bright,mix(1.0,b.y,s)*bright); }";
 static const char *FS_COPY = HEAD "uniform sampler2D cur; uniform vec4 col; void main(){ gl_FragColor=vec4(max(texture2D(cur,v).rgb*col.rgb-0.004,0.0),1.0); }";

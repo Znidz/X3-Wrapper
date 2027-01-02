@@ -24,3 +24,27 @@ index 4ffc813..66e25be 100644
      if (gpu->frameskip.active && gpu->frameskip.allow)
        pos += do_cmd_list_skip(gpu, data + pos, count - pos,
                 cycles_sum, cycles_last, &cmd);
+diff --git a/plugins/gpulib/vout_pl.c b/plugins/gpulib/vout_pl.c
+index feb6389..e273fc5 100644
+--- a/plugins/gpulib/vout_pl.c
++++ b/plugins/gpulib/vout_pl.c
+@@ -71,6 +71,9 @@ static void check_mode_change(struct psx_gpu *gpu, int force)
+   }
+ }
+ 
++// X3 Wrapper: tells a front end which part of the video memory is shown next
++__attribute__((visibility("default"))) void (*retro_x3_show)(int x, int y);
++
+ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)
+ {
+   int bpp = (gpu->status & PSX_GPU_STATUS_RGB24) ? 24 : 16;
+@@ -80,6 +83,9 @@ int vout_update(struct psx_gpu *gpu, int src_x, int src_y)
+   int w = gpu->screen.w;
+   int h = gpu->screen.h;
+   int vram_h = 512;
++
++  if (retro_x3_show)
++    retro_x3_show(src_x, src_y);
+   int src_x2 = 0;
+   int offset;
+ 

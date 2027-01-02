@@ -118,7 +118,7 @@ public class X3Activity extends SDLActivity {
     private static native void nativeNet(int status, byte[] text);
     private static native void nativeNick(String s);
 
-    /** Called from C: ask the leaderboard's server something: body posted as a form, or a plain get if it is empty. The answer goes to nativeNet; status 0: none came. */
+    /** Called from C: ask the leaderboard's server (or GitHub, for the newest version) something: body posted as a form, or a plain get if it is empty. The answer goes to nativeNet; status 0: none came. */
     public static void net(final String url, final String body) {
         new Thread(() -> {
             int status = 0; byte[] text = new byte[0]; java.net.HttpURLConnection c = null;
@@ -126,10 +126,10 @@ public class X3Activity extends SDLActivity {
                 c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection(); c.setConnectTimeout(8000); c.setReadTimeout(8000); c.setUseCaches(false);
                 if (!body.isEmpty()) { byte[] b = body.getBytes("UTF-8"); c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded"); c.setFixedLengthStreamingMode(b.length); c.getOutputStream().write(b); }
                 int got = c.getResponseCode(); InputStream in = got >= 400 ? c.getErrorStream() : c.getInputStream(); java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(); byte[] part = new byte[1024];
-                for (int n; in != null && o.size() < 4096 && (n = in.read(part)) > 0;) o.write(part, 0, n);
+                for (int n; in != null && o.size() < 6000 && (n = in.read(part)) > 0;) o.write(part, 0, n);
                 text = o.toByteArray(); status = got;
             } catch (Exception e) { status = 0; } finally { if (c != null) c.disconnect(); }
-            android.util.Log.i("X3", "leaderboard: " + status); nativeNet(status, text);
+            android.util.Log.i("X3", (url.contains("api.github.com") ? "newest version: " : "leaderboard: ") + status); nativeNet(status, text);
         }).start();
     }
 

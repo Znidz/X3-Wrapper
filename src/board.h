@@ -68,9 +68,9 @@ static void board_step(int playing, long score, int level, int lives, int ours, 
 }
 
 /* ---- 2. the network. One thing at a time; the answer comes on a thread of Java's, and waits here until the main loop takes it */
-static struct { int busy, want, look, status; long score; char text[2600]; SDL_atomic_t ready; } net;
+static struct { int busy, want, look, status, upd, upd_look; long score; char text[6000]; SDL_atomic_t ready; } net;
 static struct { char text[32]; SDL_atomic_t ready; } typed;
-static char boards[2600]; static int over, tab; enum { OV_BOARD = 1, OV_NICK };
+static char boards[2600]; static int over, tab; enum { OV_BOARD = 1, OV_NICK, OV_UPDATE };
 static int net_can(void) { return phone; }
 #ifdef __ANDROID__
 JNIEXPORT void JNICALL Java_com_znidz_x3wrapper_X3Activity_nativeNet(JNIEnv *e, jclass c, jint status, jbyteArray b) { (void)c; int n = (*e)->GetArrayLength(e, b); if (n > (int)sizeof net.text - 1) n = sizeof net.text - 1; (*e)->GetByteArrayRegion(e, b, 0, n, (jbyte *)net.text); net.text[n] = 0; net.status = status; SDL_AtomicSet(&net.ready, 1); }
@@ -84,14 +84,32 @@ static int java_texts(const char *fn, const char *a, const char *b)
 #else                                                         /* on a PC, for tests: X3_NET is the address of "node server/try.mjs PORT", asked with curl */
 static int java_texts(const char *fn, const char *a, const char *b)
 {
-    const char *at = getenv("X3_NET"); if (!at || strcmp(fn, "net")) return 0; char c[500]; snprintf(c, sizeof c, "curl -s -m 5 -w '\\n%%{http_code}' %s%s%s '%s%s'", *b ? "-d '" : "", b, *b ? "'" : "", at, a + strlen(BOARD_SITE));
+    const char *at = getenv("X3_NET"); if (!at || strcmp(fn, "net")) return 0; if (strncmp(a, BOARD_SITE, strlen(BOARD_SITE))) { FILE *f = fopen("release.json", "r"); net.status = f ? 200 : 0; net.text[f ? fread(net.text, 1, sizeof net.text - 1, f) : 0] = 0; if (f) fclose(f); SDL_AtomicSet(&net.ready, 1); return 1; } char c[500]; snprintf(c, sizeof c, "curl -s -m 5 -w '\\n%%{http_code}' %s%s%s '%s%s'", *b ? "-d '" : "", b, *b ? "'" : "", at, a + strlen(BOARD_SITE));
     FILE *p = popen(c, "r"); if (!p) return 0; const size_t n = fread(net.text, 1, sizeof net.text - 1, p); pclose(p); net.text[n] = 0; char *s = strrchr(net.text, '\n'); net.status = s ? atoi(s + 1) : 0; if (s) *s = 0; SDL_AtomicSet(&net.ready, 1); return 1;
 }
 #endif
 static void nick_set(const char *s) { nick_clean(nick, s); board_save(); net_next = 0; char t[60]; if (nick[0]) snprintf(t, sizeof t, "Your scores go to the leaderboard as %s", nick); else strcpy(t, "No nickname: no scores are sent"); say(t); }
+/* The newest version, asked of GitHub: once, when the menu is first opened, and when the row is chosen. Android only */
+#define RELEASES "https://github.com/Znidz/Tx3/releases"
+static char upd_new[16]; static int upd_told;
+static void update_answer(void)
+{
+    const char *p = net.status == 200 ? strstr(net.text, "for Android ") : 0; int a, b, c, x, y, z;
+    if (!p || sscanf(p + 12, "%d.%d.%d", &a, &b, &c) != 3) { if (upd_told) say("GitHub did not answer. Is the phone online?"); }
+    else if (sscanf(VERSION, "%d.%d.%d", &x, &y, &z) == 3 && (a != x ? a > x : b != y ? b > y : c > z)) { snprintf(upd_new, sizeof upd_new, "%d.%d.%d", a, b, c); snprintf(upd_row, sizeof upd_row, "UPDATE TO %s", upd_new); if (upd_told) { char s[60]; snprintf(s, sizeof s, "%s is out: tap again to get it", upd_new); say(s); } }
+    else if (upd_told) say("You have the newest version");
+    upd_told = 0;
+}
+static void update_go(void)
+{
+    if (!phone) { over = OV_UPDATE; return; } if (!upd_new[0]) { net.upd = upd_told = 1; say("Looking..."); return; }
+#ifdef __ANDROID__
+    cfg_save(); if (SDL_OpenURL(RELEASES "/download/android/Tx3.apk")) say("No web browser found");
+#endif
+}
 static void net_answer(void)
 {
-    net.busy = 0; if (net.look) { snprintf(boards, sizeof boards, "%s", net.status == 200 && net.text[0] == '#' ? net.text : "?"); return; }
+    net.busy = 0; if (net.upd_look) { net.upd_look = 0; update_answer(); return; } if (net.look) { snprintf(boards, sizeof boards, "%s", net.status == 200 && net.text[0] == '#' ? net.text : "?"); return; }
     int rank, all, today = 0; long best; const Uint32 now = SDL_GetTicks();
     if (net.status != 200 || sscanf(net.text, "%d %d %ld", &rank, &all, &best) != 3) { net_next = now + (net.status == 400 ? 3600000 : 60000); if (net.status == 400) { char s[80]; snprintf(s, sizeof s, "Leaderboard: %.50s", net.text); say(s); } return; }      /* 400: it will not be taken later either, except under another name */
     if (unsent.score == net.score) unsent.score = 0; board_save(); const char *t = strstr(net.text, "today "); if (t) today = atoi(t + 6);
@@ -104,8 +122,8 @@ static void net_step(void)                                    /* once a picture 
     nick_typed();
     if (SDL_AtomicGet(&net.ready)) { SDL_AtomicSet(&net.ready, 0); net_answer(); }
     if (!net_can() || net.busy) return; char u[160], b[120] = "", n[NICK + 1]; nick_url(n);
-    net.look = net.want; net.want = 0;
-    if (net.look) snprintf(u, sizeof u, BOARD_SITE "/boards?n=%s", n);
+    { static int once; if (menu && !once) once = net.upd = 1; } net.look = net.want; net.want = 0; net.upd_look = !net.look && net.upd; if (net.upd_look) net.upd = 0;
+    if (net.upd_look) strcpy(u, "https://api.github.com/repos/Znidz/Tx3/releases/tags/android"); else if (net.look) snprintf(u, sizeof u, BOARD_SITE "/boards?n=%s", n);
     else { if (!nick[0] || !unsent.score || (net_next && (Sint32)(SDL_GetTicks() - net_next) < 0)) return; net.score = unsent.score; snprintf(u, sizeof u, BOARD_SITE "/score"); snprintf(b, sizeof b, "n=%s&s=%ld&l=%d&k=%08x", n, unsent.score, unsent.level, score_check()); }
     net.busy = 1; if (!java_texts("net", u, b)) { net.status = 0; net_answer(); }
 }
@@ -129,7 +147,7 @@ static void over_open(int what)
 static void nick_done(const char *s) { nick_first = 0; nick_asked = 1; nick_set(s); over = 0; }
 static void over_key(int b)
 {
-    if (over == OV_BOARD) { if (b == B_LEFT || b == B_RIGHT) tab = (tab + (b == B_LEFT ? 3 : 1)) % 4; else if (b == B_EAST && !phone && unsent.score) { unsent.score = 0; board_save(); } else if (b == B_EAST || b == B_SOUTH || b == B_START) over = 0; return; }
+    if (over == OV_UPDATE) { if (b == B_EAST || b == B_SOUTH || b == B_START) over = 0; return; } if (over == OV_BOARD) { if (b == B_LEFT || b == B_RIGHT) tab = (tab + (b == B_LEFT ? 3 : 1)) % 4; else if (b == B_EAST && !phone && unsent.score) { unsent.score = 0; board_save(); } else if (b == B_EAST || b == B_SOUTH || b == B_START) over = 0; return; }
     char *c = &letters[letter_at]; const int n = sizeof ABC - 1, i = strchr(ABC, *c ? *c : ' ') - ABC;
     if (b == B_UP || b == B_DOWN) *c = ABC[(i + (b == B_UP ? 1 : n - 1)) % n]; if (b == B_LEFT || b == B_RIGHT) letter_at = (letter_at + (b == B_LEFT ? NICK - 1 : 1)) % NICK; if (b == B_NORTH || b == B_WEST) nick_random();
     if (b == B_EAST || b == B_START) { char t[NICK + 1]; nick_clean(t, letters); if (t[0] || !nick_first) nick_done(letters); else nick_random(); } if (b == B_SOUTH && !nick_first) over = 0;
@@ -153,12 +171,12 @@ static void boards_draw(float x, float y, float w, float h)
 }
 static void code_draw(void)                                   /* the handheld's: 640 by 480 */
 {
-    static Qr q; static char made[160]; char u[160], n[NICK + 1], s[64], v[32]; nick_url(n); const int sends = unsent.score > 0; if (sends) snprintf(u, sizeof u, BOARD_SITE "/add?n=%s&s=%ld&l=%d&k=%08x", n, unsent.score, unsent.level, score_check()); else strcpy(u, BOARD_SITE "/");
+    static Qr q; static char made[160]; char u[160], n[NICK + 1], s[64], v[32]; nick_url(n); const int up = over == OV_UPDATE, sends = unsent.score > 0 && !up; if (up) strcpy(u, RELEASES "/latest"); else if (sends) snprintf(u, sizeof u, BOARD_SITE "/add?n=%s&s=%ld&l=%d&k=%08x", n, unsent.score, unsent.level, score_check()); else strcpy(u, BOARD_SITE "/");
     if (strcmp(u, made)) { if (!qr_make(&q, u)) return; strcpy(made, u); }
-    num(v, unsent.score); if (sends) snprintf(s, sizeof s, "YOUR BEST NOT SENT YET: %s", v); else strcpy(s, "LEADERBOARD"); mid(320, 24, 1.3f, s); text_out(.3f, 1, .6f, 1);
+    num(v, unsent.score); if (sends) snprintf(s, sizeof s, "YOUR BEST NOT SENT YET: %s", v); else strcpy(s, up ? "THE NEWEST VERSION OF TX3" : "LEADERBOARD"); mid(320, 24, 1.3f, s); text_out(.3f, 1, .6f, 1);
     const float z = 7, x0 = 320 - 45 * z / 2, y0 = 64; box(x0, y0, 45 * z, 45 * z, 1, 1, 1, 1);      /* four white squares around it: a camera needs them */
     for (int y = 0; y < QR_SIZE; y++) for (int x = 0; x < QR_SIZE;) { if (!q.dark[y][x]) { x++; continue; } int k = x; while (k < QR_SIZE && q.dark[y][k]) k++; rect(x0 + (x + 4) * z, y0 + (y + 4) * z, (k - x) * z, z, -1, -1, 0, 0); x = k; } text_out(0, 0, 0, 1);
-    mid(320, 392, 1, sends ? "Scan it with your phone to send this score" : "Scan it with your phone to see the scores"); text_out(1, 1, 1, 1); mid(320, 430, 1, sends ? "A: it is sent   B: later" : "B: back"); text_out(.6f, .7f, 1, 1);
+    mid(320, 392, 1, sends ? "Scan it with your phone to send this score" : up ? "This is " VERSION ". Scan it to see what is new" : "Scan it with your phone to see the scores"); text_out(1, 1, 1, 1); mid(320, 430, 1, sends ? "A: it is sent   B: later" : "B: back"); text_out(.6f, .7f, 1, 1);
 }
 static void nick_draw(void)                                   /* the handheld's: letter by letter */
 {

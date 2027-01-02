@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.21"
+#define VERSION "0.2.22"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -334,21 +334,26 @@ static void text(float x, float y, const char *s) { for (; *s; s++, x += 10) { i
 static void box(float x, float y, float w, float h, float r, float g, float b, float a) { rect(x, y, w, h, -1, -1, 0, 0); text_out(r, g, b, a); }
 
 #define WEBSITE "megalithicenterprises.uk"
-static char nick_row[32] = "NICKNAME: not set";
-static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE, "LEADERBOARD", nick_row };
-static int rows[O_N + COUNT(extra)], n_rows;                /* the actions come first, then the settings */
-static void rows_make(void)
+static char upd_row[40] = "Version " VERSION ": look for an update", nick_row[32] = "NICKNAME: not set";
+static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE, "LEADERBOARD", nick_row, upd_row };
+#define HEAD 1000                                           /* rows from here on are headings: they are shown, and passed over */
+static const char *const heads[] = { "GAME", "EFFECTS", "AUDIO", "CONTROLS", "ABOUT" };
+static int rows[O_N + COUNT(extra) + COUNT(heads)], n_rows;
+static void rows_make(void)                                 /* the menu, from top to bottom. A_(n): number n of the actions in extra */
 {
-    n_rows = 0; for (int i = 0; i < 3; i++) rows[n_rows++] = O_N + i; rows[n_rows++] = O_N + 10; rows[n_rows++] = O_N + 11;
-    if (phone) { for (int i = O_PHONE; i < O_N; i++) rows[n_rows++] = i; rows[n_rows++] = O_N + 7; }
-    for (int i = 3; i < 7; i++) rows[n_rows++] = O_N + i; if (phone) rows[n_rows++] = O_N + 8; rows[n_rows++] = O_N + 9;
-    for (int i = 0; i < O_PHONE; i++) rows[n_rows++] = i;
+#define A_(n) (O_N + (n))
+    static const int all[] = { HEAD, A_(0), A_(10), A_(11), A_(3), A_(4), O_BULLET, O_RESUME, A_(8), A_(5), A_(6),
+        HEAD + 1, O_LOOK, O_TRAILS, O_ZOOM, O_COLOUR, O_GLOW, O_BACK, O_REACT, O_SCAN, O_SOFT, O_SHARP, O_FPS,
+        HEAD + 2, O_MUSIC, A_(1), A_(2), O_MVOL, O_SVOL, O_BEND,
+        HEAD + 3, O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, A_(7), O_PAD, O_PADEDGE, O_HAPT, O_LANES, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE,
+        HEAD + 4, A_(12), A_(9) };
+    n_rows = 0; for (int i = 0; i < COUNT(all); i++) { const int r = all[i]; if (!phone && ((r >= O_PHONE && r < O_N) || r == A_(7) || r == A_(8))) continue; rows[n_rows++] = r; } menu_at = 1;
 }
 #define MENU_N n_rows
 #define ROWS (previewing ? 6 : 18)
 static int menu_row(int i) { return rows[i]; }
 static double shown_fps, work_ms; static float uw_(void), uh_(void);
-static void menu_do(int b); static void phone_text(void); static int over; static void over_draw(void), over_tap(float x, float y), over_key(int b), over_open(int what);      /* board.h: over = it is shown, not the list */
+static void menu_do(int b); static void phone_text(void); static int over; static void over_draw(void), over_tap(float x, float y), over_key(int b), over_open(int what), update_go(void);      /* board.h: over = it is shown, not the list */
 /* What each line of the menu does, in the same order as the settings and then the actions */
 static const char *const help[O_N] = {
     "A ready-made mix of the eight effects below", "Moving things leave fading ghosts behind them", "The ghosts stream outwards, as if down a tunnel", "The ghosts drift through the rainbow as they fade", "Bright things shine onto what is around them", "Slow patterns behind the web, new on each level", "Ripples and flashes when you zap, score or die", "Dark lines across the picture, like an old TV", "Blurs the ghosts into smoke. Needs Trails, Glow",
@@ -360,7 +365,12 @@ static const char *const extra_help[] = { "Start at your best level, with that s
 #else
     "The website: visit it on a phone or computer"
 #endif
-    , "The best Tempest X scores, sent by players", "Your name on the leaderboard. None: nothing is sent"
+    , "The best Tempest X scores, sent by players", "Your name on the leaderboard. None: nothing is sent",
+#ifdef __ANDROID__
+    "Gets the newest version of Tx3 from GitHub"
+#else
+    "Shows a code that takes your phone to the newest version"
+#endif
 };
 /* The effects can be tried in the menu: the last two and a half seconds of your game go round and round, with the settings as they now are */
 #define RECS 75
@@ -387,12 +397,12 @@ static void draw_text(void)
     else if (menu) {
         const float py = 10 + (previewing ? 268 * clampf(menu_low * 1.05f, 0, 1) : 0), y0 = previewing ? py + 12 : 46; box(60, py, 520, 470 - py, .01f, .01f, .06f, .86f); box(60, py, 520, 3, .2f, 1, .5f, 1);
         if (previewing) goto rows; text(80, 18, "Tx3 " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
-        rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
-        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
+        rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at == top && top && menu_row(top - 1) >= HEAD) top--; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
+        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (i >= HEAD) { text(80, y, heads[i - HEAD]); text_out(1, .36f, .94f, 1); box(90 + strlen(heads[i - HEAD]) * 10, y + 10, 470 - strlen(heads[i - HEAD]) * 10, 1, 1, .36f, .94f, .5f); continue; } if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
             text(80, y, i < O_N ? O[i].name : extra[i - O_N]);
             if (i == O_N) { snprintf(s, sizeof s, "< LEVEL %d >  %ld  x%d", best_at + 1, best_score[best_at], best_lives[best_at] ? best_lives[best_at] : 3); text(250, y, s); }
             if (i < O_N) { if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v); text(400, y, s); }
-            text_out(i >= O_N && i < O_N + 3 ? .5f : 1, 1, i >= O_N && i < O_N + 3 ? .7f : 1, k == menu_at ? 1 : .8f); }
+            text_out(i >= O_N ? .5f : 1, 1, i >= O_N ? .7f : 1, k == menu_at ? 1 : .8f); }
         { const int it = menu_row(menu_at); text(80, 427, it < O_N ? help[it] : extra_help[it - O_N]); text_out(1, .9f, .5f, 1); }
         if (top + ROWS < MENU_N) { text(540, 449, "more"); text_out(1, .8f, .3f, 1); }
         text(80, 449, "D-pad: change   A: choose   B: back"); text_out(.6f, .7f, 1, 1);
@@ -478,7 +488,7 @@ static void rate_tune(int good)
 static void menu_do(int b)
 {
     if (over) { over_key(b); return; }
-    if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N;
+    if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N; if (menu_row(menu_at) >= HEAD) menu_at = b == B_UP ? (menu_at + MENU_N - 1) % MENU_N : menu_at + 1;
     if (b == B_SOUTH || b == B_START) { menu = 0; cfg_save(); }
     const int it = menu_row(menu_at); int d = b == B_LEFT ? -1 : b == B_RIGHT || b == B_EAST ? 1 : 0;
     if (it == O_N && (b == B_LEFT || b == B_RIGHT)) best_at = (best_at + d + best_top + 1) % (best_top + 1);
@@ -490,7 +500,7 @@ static void menu_do(int b)
 #endif
         return;
     }
-    if (b == B_EAST && it >= O_N + 10) { over_open(it == O_N + 10 ? OV_BOARD : OV_NICK); return; }
+    if (b == B_EAST && it >= O_N + 10) { if (it == O_N + 12) update_go(); else over_open(it == O_N + 10 ? OV_BOARD : OV_NICK); return; }
     if (b == B_EAST && it >= O_N) { menu = 0; cfg_save(); switch (it - O_N) { case 0: restart_best(best_at); break; case 3: state_save("save/place.state"); say("Place saved"); break; case 4: if (state_load("save/place.state")) { run_end(1); say("Back to your saved place"); } else say("Nothing saved yet"); lives = -1; break; case 5: K.reset(); started = 0; lives = -1; skipping = 2400; break; case 6: quit = 1; break; case 7: tilt_centre(); say("Tilt centred"); break; case 8: rechoose = 1; quit = 1; } }
 }
 static void button(int raw, int down)

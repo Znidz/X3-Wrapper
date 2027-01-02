@@ -30,9 +30,10 @@ if (process.argv[2]) {
   sql.exec("INSERT INTO blocked VALUES ('RUDE')"); assert.equal((await send("RUD3 1", "5", "1")).status, 400);
   r = await ask(`/add?n=JOE&s=30000&l=11&k=${check("JOE", "30000", "11")}`); assert.match(await r.text(), /30,000/);
   r = await ask("/score", { n: "Bob", m: "JOE", s: "30000", l: "11", k: check("JOE", "30000", "11"), page: "1" }); assert.equal(r.status, 303);      // another name typed on the page
-  assert.match(await (await ask("/")).text(), /BOB<\/td><td>30,000<\/td><td>11/);
+  const both = await (await ask("/")).text(); assert.match(both, /Android<\/h2>.*ANN.*JOE.*R36S<\/h2>.*BOB<\/td><td>30,000<\/td><td>11/s);      // each device on its own board
+  assert.doesNotMatch(await (await ask("/boards?n=bob")).text(), /BOB/); assert.doesNotMatch(await (await ask("/?d=r36s")).text(), /ANN/);
   assert.equal((await ask("/add?n=<b>&s=1&l=1&k=x")).status, 400);
-  for (let i = 0; i < 120; i++) await send(`P${i}`, String(40000 + i), "3"); assert.equal(sql.prepare("SELECT count(*) c FROM boards WHERE span = 'all'").get().c, 100);      // the best hundred
+  for (let i = 0; i < 120; i++) await send(`P${i}`, String(40000 + i), "3"); assert.equal(sql.prepare("SELECT count(*) c FROM scores WHERE device = 'android' AND span = 'all'").get().c, 100);      // the best hundred
   let last; for (let i = 0; i < 150; i++) last = await send("LATE", "60000", "3"); assert.equal(last.status, 429);
   console.log("the server is fine");
 }

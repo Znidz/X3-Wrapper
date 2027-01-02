@@ -50,6 +50,8 @@ Set a **NICKNAME** in the menu (up to 10 characters; everyone can see it). Witho
 - **Android:** your score is sent by itself when a game of Tempest X ends. **LEADERBOARD** in the menu shows the ten best.
 - **R36S:** **LEADERBOARD** shows a QR code. Scan it with your phone to send your best score, then press A.
 
+Android and the R36S each have a leaderboard of their own.
+
 A game counts from its very start: one begun with Restart Best, or taken up again from **Go back to saved place**, does not. Carrying on where you left off when you quit is fine. The older Tempest games on the disc have no board. [How it works](server/README.md)
 
 If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.

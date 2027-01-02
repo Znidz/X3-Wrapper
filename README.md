@@ -60,7 +60,7 @@ If something goes wrong, `log.txt` in the `x3wrapper` folder says what happened.
 
 ![The phone version: the web fills an upright screen](docs/android.jpg)
 
-A test version for phones: Android 7 or later, 64-bit ARM. Download `Tx3.apk` from the [Android release](https://github.com/Znidz/X3-Wrapper/releases/tag/android) and open it on the phone. It asks for your disc image the first time: `.chd`, `.7z`, `.zip`, or `.bin` with its `.cue`.
+A test version for phones: Android 7 or later, 64-bit ARM. Download `Tx3.apk` from the [Android release](https://github.com/Znidz/Tx3/releases/tag/android) and open it on the phone. It asks for your disc image the first time: `.chd`, `.7z`, `.zip`, or `.bin` with its `.cue`.
 
 | On the phone | What it does |
 |---|---|

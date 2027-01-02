@@ -30,7 +30,7 @@
 #include "shaders.h"
 #include "music.h"
 
-#define VERSION "0.2.16"
+#define VERSION "0.2.17"
 #define COUNT(a) ((int)(sizeof(a)/sizeof((a)[0])))
 static float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 
@@ -329,13 +329,14 @@ static void text_out(float r, float g, float b, float a) { if (!vn) return; gUni
 static void text(float x, float y, const char *s) { for (; *s; s++, x += 10) { int c = *s - 32; if (c > 0 && c < 96) rect(x, y, 10, 20, c % 16 / 16.f, c / 16 / 6.f, 1 / 16.f, 1 / 6.f); } }
 static void box(float x, float y, float w, float h, float r, float g, float b, float a) { rect(x, y, w, h, -1, -1, 0, 0); text_out(r, g, b, a); }
 
-static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image" };
+#define WEBSITE "megalithicenterprises.uk"
+static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE };
 static int rows[O_N + COUNT(extra)], n_rows;                /* the actions come first, then the settings */
 static void rows_make(void)
 {
     n_rows = 0; for (int i = 0; i < 3; i++) rows[n_rows++] = O_N + i;
     if (phone) { for (int i = O_PHONE; i < O_N; i++) rows[n_rows++] = i; rows[n_rows++] = O_N + 7; }
-    for (int i = 3; i < 7; i++) rows[n_rows++] = O_N + i; if (phone) rows[n_rows++] = O_N + 8;
+    for (int i = 3; i < 7; i++) rows[n_rows++] = O_N + i; if (phone) rows[n_rows++] = O_N + 8; rows[n_rows++] = O_N + 9;
     for (int i = 0; i < O_PHONE; i++) rows[n_rows++] = i;
 }
 #define MENU_N n_rows
@@ -348,7 +349,13 @@ static const char *const help[O_N] = {
     "A ready-made mix of the eight effects below", "Moving things leave fading ghosts behind them", "The ghosts stream outwards, as if down a tunnel", "The ghosts drift through the rainbow as they fade", "Bright things shine onto what is around them", "Slow patterns behind the web, new on each level", "Ripples and flashes when you zap, score or die", "Dark lines across the picture, like an old TV", "Blurs the ghosts into smoke. Needs Trails, Glow",
     "New tunes made as you play, or the game's own", "How loud the music is", "How loud the game's sounds are", "Push the right stick to twist the tune", "Time slows for a second when you are in danger", "Sharper web and shapes. Off if it slows down", "How fast the claw goes with the stick right over", "Higher: gentler for small moves of the stick", "Left goes right, and right goes left", "For consoles with the buttons the other way round", "Shakes when you zap or lose a life", "Carry on from where you were when you quit", "Shows how fast the game is running",
     "Fires all the time, without touching", "Slide your thumb, or tilt the phone", "How far the claw goes for each slide of your thumb", "FILL enlarges the web to fit the screen", "Which way up you hold the phone", "How far the claw goes for each tilt", "How far you must tilt before the claw moves", "Swaps left and right", "For an 8BitDo FlipPad clipped to the phone", "Moves the picture's end up or down to meet the pad", "How strongly the phone buzzes. Try it here", "A small tick for each line of the web you cross" };
-static const char *const extra_help[] = { "Start at your best level, with that score and lives", "Keeps this tune, and makes more like it", "Throws this tune away and starts another", "Remembers this exact moment", "Returns to the moment you last saved", "As if you had switched it off and on", "Saves and closes the game", "Sets level to how you hold the phone now", "Use another copy of the game" };
+static const char *const extra_help[] = { "Start at your best level, with that score and lives", "Keeps this tune, and makes more like it", "Throws this tune away and starts another", "Remembers this exact moment", "Returns to the moment you last saved", "As if you had switched it off and on", "Saves and closes the game", "Sets level to how you hold the phone now", "Use another copy of the game",
+#ifdef __ANDROID__
+    "Opens the website in your browser"
+#else
+    "The website: visit it on a phone or computer"
+#endif
+};
 /* The effects can be tried in the menu: the last two and a half seconds of your game go round and round, with the settings as they now are */
 #define RECS 75
 static struct { int n, at, live, t; uint16_t px[RECS][320 * 240]; float part[RECS][4]; uint16_t *keep; int kw, kh; float view[4]; } rec; static int previewing; static float menu_low;
@@ -459,6 +466,12 @@ static void menu_do(int b)
     if (it == O_N && (b == B_LEFT || b == B_RIGHT)) best_at = (best_at + d + best_top + 1) % (best_top + 1);
     if (d && it < O_N) { struct opt *o = &O[it]; int n = o->max + 1; if (it == O_LOOK) use_look((o->v + d + n) % n); else { o->v = o->names ? (o->v + d + n) % n : o->v + d < 0 ? 0 : o->v + d > o->max ? o->max : o->v + d; if (it >= O_TRAILS && it <= O_SOFT) O[O_LOOK].v = CUSTOM; } if (it == O_SHARP) opts_dirty = 1; if (it == O_TURN || it == O_PAD) { if (it == O_PAD && O[O_PAD].v) O[O_TURN].v = 0; if (it == O_TURN && O[O_TURN].v) O[O_PAD].v = 0; java_do("orient", 1, O[O_TURN].v); view_snap = 1; } }
     if (b == B_EAST && (it == O_N + 1 || it == O_N + 2)) { rate_tune(it == O_N + 1); return; }
+    if (b == B_EAST && it == O_N + 9) {                       /* the menu stays open. A handheld has no web browser, so there it is only an address to read */
+#ifdef __ANDROID__
+        cfg_save(); if (SDL_OpenURL("https://" WEBSITE)) say("No web browser found");
+#endif
+        return;
+    }
     if (b == B_EAST && it >= O_N) { menu = 0; cfg_save(); switch (it - O_N) { case 0: restart_best(best_at); break; case 3: state_save("save/place.state"); say("Place saved"); break; case 4: say(state_load("save/place.state") ? "Back to your saved place" : "Nothing saved yet"); lives = -1; break; case 5: K.reset(); started = 0; lives = -1; skipping = 2400; break; case 6: quit = 1; break; case 7: tilt_centre(); say("Tilt centred"); break; case 8: rechoose = 1; quit = 1; } }
 }
 static void button(int raw, int down)

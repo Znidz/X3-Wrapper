@@ -192,10 +192,10 @@ static void shot(const char *f);
 /* The first time, before the game starts: who is playing? */
 static void nick_welcome(void)
 {
-    if (nick[0] || nick_asked || (getenv("X3_TEST") && !getenv("X3_WELCOME"))) return; nick_first = 1; over_open(OV_NICK); int n = 0;
+    if (nick[0] || nick_asked || (getenv("X3_TEST") && !getenv("X3_WELCOME"))) return; nick_first = 1; early.on = 0; over_open(OV_NICK); int n = 0;
     while (!quit && over) {
         menu = 0; events(); nick_typed(); menu = 0; SDL_GL_GetDrawableSize(win, &SW, &SH); if (phone) { view_size(); vw = uw; vh = SH / un; } else { vw = 640; vh = 480; }
-        for (int i = 0; i < 5; i++) if (F[i].on && F[i].role != R_NONE) { F[i].role = R_NONE; if (over) over_tap(F[i].x, F[i].y); } for (int k = 0; k < B_N; k++) if (held[k]) { held[k] = 0; if (over) over_key(k); }
+        if (early.on) { early.on = 0; if (over) over_tap(early.x, early.y); } for (int k = 0; k < B_N; k++) if (held[k]) { held[k] = 0; if (over) over_key(k); }
         gBindFramebuffer(GL_FRAMEBUFFER, fb_scr); gViewport(0, 0, SW, SH); gClearColor(.01f, 0, .06f, 1); gClear(GL_COLOR_BUFFER_BIT); gUseProgram(pr_txt); bind(0, tex_font); gEnable(GL_BLEND); gBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); if (over) over_draw(); gDisable(GL_BLEND);
         if (getenv("X3_WELCOME") && ++n % 20 == 0) { char s[60]; snprintf(s, sizeof s, "shots/welcome%d.ppm", n / 20); shot(s); if (n == 20) over_key(B_WEST); if (n == 40) over_key(B_START); } SDL_GL_SwapWindow(win); SDL_Delay(12);
     }

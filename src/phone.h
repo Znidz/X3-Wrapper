@@ -313,6 +313,7 @@ static void lane_feel(float at, int depth)                                    /*
 enum { R_NONE, R_FIRE, R_MENU, R_AUTO, R_ZAP, R_SWIPE, R_LIST };
 static float thumb_dx;                                                        /* how far a firing finger has gone sideways since the last step */
 static struct finger { SDL_FingerID id; int on, role, moved; float x, y, x0, y0; Uint32 t; float hx; } F[5]; static int hold_jump, hold_zap; static Uint32 last_tap; static float tap_x, tap_y, list_y; static int queue_[8], qn, qt;
+static struct { int on; float x, y; } early;                                   /* the newest touch, kept for the screens before the game: a quick tap can be over before they look */
 static int inside(const struct btn *b, float x, float y, float m) { return x >= b->x - m && x < b->x + b->w + m && y >= b->y - m && y < b->y + b->h + m; }
 static void press(int bit) { if (qn < 8) queue_[qn++] = bit; }                /* press and let go, one after the other: for the game's menus */
 static uint16_t phone_bits(void)                                             /* once a step */
@@ -328,7 +329,7 @@ static void touch(int kind, SDL_FingerID id, float nx, float ny)              /*
     const float x = nx * SW / un, y = ny * SH / un; struct finger *f = 0; for (int i = 0; i < 5; i++) if (F[i].on && F[i].id == id) f = &F[i];
     const int play = ingame > .3f && P1.digit;
     if (kind == 0) {
-        if (!f) for (int i = 0; i < 5 && !f; i++) if (!F[i].on) f = &F[i]; if (!f) return; *f = (struct finger){ id, 1, R_NONE, 0, x, y, x, y, SDL_GetTicks(), x };
+        if (!f) for (int i = 0; i < 5 && !f; i++) if (!F[i].on) f = &F[i]; if (!f) return; *f = (struct finger){ id, 1, R_NONE, 0, x, y, x, y, SDL_GetTicks(), x }; early.on = 1; early.x = x; early.y = y;
         if (menu) { f->role = inside(&b_menu, x, y, 6) ? R_MENU : R_LIST; }
         else if (inside(&b_menu, x, y, 8)) f->role = R_MENU;
         else if (play && flippad()) f->role = R_NONE;
@@ -498,7 +499,7 @@ static int phone_setup(void)                                                  /*
     SDL_Thread *th_ = 0; int waiting = 0; const struct btn none = { 0 }; (void)none;
     while (!quit) {
         events(); menu = 0; SDL_GL_GetDrawableSize(win, &SW, &SH); view_size(); vw = uw; vh = SH / un; const struct btn b = { uw / 2 - 150, uh * .56f, 300, 64 }; int go = 0;
-        for (int i = 0; i < 5; i++) if (F[i].on && F[i].role != R_NONE) { if (inside(&b, F[i].x, F[i].y, 10)) go = 1; F[i].role = R_NONE; } if (held[B_SEL]) quit = 1; for (int k = 0; k < B_N; k++) if (held[k]) { go = 1; held[k] = 0; }
+        if (early.on) { early.on = 0; if (inside(&b, early.x, early.y, 10)) go = 1; } if (held[B_SEL]) quit = 1; for (int k = 0; k < B_N; k++) if (held[k]) { go = 1; held[k] = 0; }
         if (go && !waiting && !SDL_AtomicGet(&imp_state)) { imp_msg[0] = 0; waiting = 1; mkdir("import", 0777); folder_clear("import"); java_do("pick", 0, 0); }
         FILE *f; if (waiting && (f = fopen("import/ERROR", "rb"))) { char t[90] = ""; if (fgets(t, sizeof t, f)) {} fclose(f); snprintf(imp_msg, sizeof imp_msg, "%s", t); waiting = 0; folder_clear("import"); }
         if (waiting && (f = fopen("import/DONE", "rb"))) { fclose(f); waiting = 0; imp_done = 0; SDL_AtomicSet(&imp_state, 1); th_ = SDL_CreateThread(import_run, "import", 0); }

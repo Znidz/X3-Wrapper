@@ -445,27 +445,28 @@ static void phone_hud(void)
 }
 
 /* the menu: big rows, scrolled with a finger; or with a pad */
-#define ROW 46.f
+#define ROW (page < 0 ? 72.f : 46.f)
 static int P1_paused(void) { return P1.paused; }
 static void list_area(float *top, float *bot) { *top = previewing ? preview_top() : in_t + 56; *bot = uh - 46; }
 static void list_tap(float x, float y)
 {
-    if (over) { over_tap(x, y); return; } float top, bot; list_area(&top, &bot); if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows || menu_row(k) >= HEAD) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
+    if (over) { over_tap(x, y); return; } float top, bot; list_area(&top, &bot); if (y < top && page >= 0) { page_go(-1); haptic(H_CLICK, 1); hap_send(); return; } if (y < top || y > bot) return; const int k = (int)((y - top + list_y) / ROW); if (k < 0 || k >= n_rows ) return; menu_at = k; const int it = menu_row(k); if (it < O_N || it == O_N) { const float side = uw * .5f; if (x < side) { if (it == O_N) menu_do(B_EAST); return; } menu_do(x < uw * .75f ? B_LEFT : B_RIGHT); } else menu_do(B_EAST);
     haptic(it == O_HAPT ? H_LAND : H_CLICK, 1); hap_send();          /* in the menu the game is not running, so send it now. Changing the vibration lets you feel it */
 }
 static void list_draw(void)
 {
     char s[96]; float top, bot; list_area(&top, &bot); const float all = n_rows * ROW; static int was; static float glide; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0;
-    static int low; if (was != menu_at || low != previewing) { was = menu_at; if (low != previewing && previewing) list_y = (menu_at - 1) * ROW; low = previewing; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0; { const int k = menu_at && menu_row(menu_at - 1) >= HEAD ? menu_at - 1 : menu_at; if (k * ROW < list_y) list_y = k * ROW; } if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
-    if (previewing) { box(0, top - 6, uw, SH / un - top + 6, .01f, .01f, .06f, .84f); box(0, top - 6, uw, 2, .2f, 1, .5f, .9f); } else box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); if (!previewing) { textz(14 + in_l, in_t + 10, 1.3f, "Tx3 " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); textz(14 + in_l, in_t + 39, .75f, s); text_out(1, .8f, .3f, 1); } }
+    static int low; if (was != menu_at || low != previewing) { was = menu_at; if (low != previewing && previewing) list_y = (menu_at - 1) * ROW; low = previewing; if (list_y > all - (bot - top)) list_y = all - (bot - top); if (list_y < 0) list_y = 0; if (menu_at * ROW < list_y) list_y = menu_at * ROW; if ((menu_at + 1) * ROW > list_y + bot - top) list_y = (menu_at + 1) * ROW - (bot - top); } (void)glide;
+    if (previewing) { box(0, top - 6, uw, SH / un - top + 6, .01f, .01f, .06f, .84f); box(0, top - 6, uw, 2, .2f, 1, .5f, .9f); } else box(0, 0, uw, SH / un, .01f, .01f, .06f, .84f); if (page >= 0) { const float w = 50 + strlen(heads[page]) * 13; if (previewing) box(4 + in_l, in_t + 4, w, 40, 0, 0, .05f, .75f); snprintf(s, sizeof s, "< %s", heads[page]); textz(14 + in_l, in_t + 10, 1.3f, s); text_out(1, .36f, .94f, 1); } if (!previewing) { if (page < 0) { textz(14 + in_l, in_t + 10, 1.3f, "Tx3 " VERSION); text_out(.3f, 1, .6f, 1); } if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); textz(14 + in_l, in_t + 39, .75f, s); text_out(1, .8f, .3f, 1); } }
     gEnable(GL_SCISSOR_TEST); gScissor(0, (int)(SH - bot * un), SW, (int)((bot - top) * un));
-    for (int k = 0; k < n_rows; k++) { const float y = top + k * ROW - list_y; if (y < top - ROW || y > bot) continue; const int i = menu_row(k), act = i >= O_N; if (i >= HEAD) { const char *h = heads[i - HEAD]; const float hw = strlen(h) * 12; textz(14 + in_l, y + 14, 1.2f, h); text_out(1, .36f, .94f, 1); box(24 + in_l + hw, y + 26, uw - 38 - in_l - hw, 1, 1, .36f, .94f, .5f); continue; } const float hx = uw * .5f, qx = uw * .75f;
+    for (int k = 0; k < n_rows; k++) { const float y = top + k * ROW - list_y; if (y < top - ROW || y > bot) continue; const int i = menu_row(k), act = i >= O_N; if (i >= HEAD) { const int on = k == menu_at; box(4 + in_l, y + 3, uw - 8 - in_l, ROW - 6, on ? .12f : .3f, on ? .24f : .4f, on ? .75f : .8f, on ? .8f : .13f);
+            textz(14 + in_l, y + 10, 1.5f, heads[i - HEAD]); textz(uw - 28, y + 20, 1.5f, ">"); text_out(1, .36f, .94f, 1); const char *h = row_help(i); const float w = uw - 60 - in_l, z = strlen(h) * 9 > w ? w / (strlen(h) * 10) : .9f; textz(14 + in_l, y + 43, z, h); text_out(1, 1, 1, .7f); continue; } const float hx = uw * .5f, qx = uw * .75f;
         if (k == menu_at) box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .12f, .24f, .75f, .8f); else box(4 + in_l, y + 2, uw - 8 - in_l, ROW - 4, .3f, .4f, .8f, .13f);
         const char *nm = act ? extra[i - O_N] : O[i].name; float z = 1.1f, room = (act && i != O_N ? uw : hx) - 24 - in_l; if (strlen(nm) * 10 * z > room) z = room / (strlen(nm) * 10); textz(14 + in_l, y + ROW / 2 - 10 * z, z, nm); text_out(act ? .5f : 1, 1, act ? .7f : 1, 1);
         if (!act || i == O_N) { if (act) snprintf(s, sizeof s, "LEVEL %d", best_at + 1); else if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (i == O_PADEDGE) snprintf(s, sizeof s, "%+d mm", O[i].v - 6); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v);
             textz(hx + 4, y + 8, 1.5f, "<"); textz(uw - 26, y + 8, 1.5f, ">"); text_out(.4f, .8f, 1, .9f); z = 1.1f; room = uw - hx - 60; if (strlen(s) * 10 * z > room) z = room / (strlen(s) * 10); centre(qx - 1, y + ROW / 2 - 10 * z, z, s); text_out(1, 1, .7f, 1); }
     }
-    gDisable(GL_SCISSOR_TEST); { const int it = menu_row(menu_at); const char *h = it < O_N ? help[it] : extra_help[it - O_N]; const float room = (uw - 24 - in_l) / 9; char a[64]; int n = strlen(h); if (n > room) { n = room; while (n > 0 && h[n] != ' ') n--; } snprintf(a, sizeof a, "%.*s", n, h); textz(12 + in_l, bot + (h[n] ? 3 : 12), .9f, a); if (h[n]) textz(12 + in_l, bot + 23, .9f, h + n + 1); text_out(1, .9f, .5f, 1); }
+    gDisable(GL_SCISSOR_TEST); { const int it = menu_row(menu_at); const char *h = page < 0 ? "" : row_help(it); const float room = (uw - 24 - in_l) / 9; char a[64]; int n = strlen(h); if (n > room) { n = room; while (n > 0 && h[n] != ' ') n--; } snprintf(a, sizeof a, "%.*s", n, h); textz(12 + in_l, bot + (h[n] ? 3 : 12), .9f, a); if (h[n]) textz(12 + in_l, bot + 23, .9f, h + n + 1); text_out(1, .9f, .5f, 1); }
     textz(b_menu.x + 15, b_menu.y + 4, 1.6f, "X"); text_out(1, 1, 1, .9f);
 }
 static void phone_text(void)

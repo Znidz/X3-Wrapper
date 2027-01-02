@@ -74,7 +74,7 @@ A test version for phones: Android 7 or later, 64-bit ARM. Download `Tx3.apk` fr
 
 The films at the start are skipped, so it opens on the game's menu. What the PlayStation cut off at the edges of its picture, such as the menus' patterns, the zap's rays, wire-frame shapes, explosions and the spiral behind GAME OVER, carries on over the whole screen, and the edge itself is blended away. The warp triangles you have collected are shown under the level number.
 
-The menu has five parts: GAME, EFFECTS, AUDIO, CONTROLS and ABOUT. ABOUT shows the version and, when there is a newer one, **UPDATE TO ...**: tap it to download it, then open the file. The app asks GitHub for the newest version when you first open the menu.
+The menu opens on five parts: GAME, EFFECTS, AUDIO, CONTROLS and ABOUT. Tap one for its settings, and tap its name at the top, or Back, to return. When there is a newer version, ABOUT has **UPDATE TO ...**: tap it to download it, then open the file. The app asks GitHub for the newest version when you first open the menu.
 
 Under CONTROLS:
 

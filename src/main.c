@@ -336,10 +336,12 @@ static void box(float x, float y, float w, float h, float r, float g, float b, f
 #define WEBSITE "megalithicenterprises.uk"
 static char upd_row[40] = "Version " VERSION ": look for an update", nick_row[32] = "NICKNAME: not set";
 static const char *extra[] = { "RESTART BEST", "GOOD TUNE: more like this", "BAD TUNE: less like this, skip it", "Save my place", "Go back to saved place", "Restart the console", "Quit", /* phone only: */ "This is how I hold it: centre the tilt", "Choose another disc image", /* both: */ WEBSITE, "LEADERBOARD", nick_row, upd_row };
-#define HEAD 1000                                           /* rows from here on are headings: they are shown, and passed over */
+#define HEAD 1000                                           /* rows from here on are the menu's parts: choosing one opens its own list */
 static const char *const heads[] = { "GAME", "EFFECTS", "AUDIO", "CONTROLS", "ABOUT" };
+static const char *const heads_help[] = { "Restart, leaderboard, nickname, saving", "Looks, trails, glow and scanlines", "Music, volume, good and bad tunes", "Steering, buttons and vibration", "Version, updates and the website" };
+static int page = -1; static float list_y;                  /* the open part; -1 = the list of parts */
 static int rows[O_N + COUNT(extra) + COUNT(heads)], n_rows;
-static void rows_make(void)                                 /* the menu, from top to bottom. A_(n): number n of the actions in extra */
+static void rows_make(void)                                 /* the rows of the open part. A_(n): number n of the actions in extra */
 {
 #define A_(n) (O_N + (n))
     static const int all[] = { HEAD, A_(0), A_(10), A_(11), A_(3), A_(4), O_BULLET, O_RESUME, A_(8), A_(5), A_(6),
@@ -347,11 +349,14 @@ static void rows_make(void)                                 /* the menu, from to
         HEAD + 2, O_MUSIC, A_(1), A_(2), O_MVOL, O_SVOL, O_BEND,
         HEAD + 3, O_AUTO, O_STEER, O_THUMB, O_PIC, O_TURN, O_TSPEED, O_TDEAD, O_TREV, A_(7), O_PAD, O_PADEDGE, O_HAPT, O_LANES, O_STICK, O_CURVE, O_REV, O_SWAP, O_RUMBLE,
         HEAD + 4, A_(12), A_(9) };
-    n_rows = 0; for (int i = 0; i < COUNT(all); i++) { const int r = all[i]; if (!phone && ((r >= O_PHONE && r < O_N) || r == A_(7) || r == A_(8))) continue; rows[n_rows++] = r; } menu_at = 1;
+    n_rows = 0; int part = 0; if (page < 0) { for (int i = 0; i < COUNT(heads); i++) rows[n_rows++] = HEAD + i; return; }
+    for (int i = 0; i < COUNT(all); i++) { const int r = all[i]; if (r >= HEAD) { part = r - HEAD; continue; } if (part != page) continue; if (!phone && ((r >= O_PHONE && r < O_N) || r == A_(7) || r == A_(8))) continue; rows[n_rows++] = r; }
 }
+static void page_go(int p) { menu_at = p < 0 && page >= 0 ? page : 0; page = p; list_y = 0; rows_make(); }
 #define MENU_N n_rows
 #define ROWS (previewing ? 6 : 18)
 static int menu_row(int i) { return rows[i]; }
+static const char *row_help(int it);
 static double shown_fps, work_ms; static float uw_(void), uh_(void);
 static void menu_do(int b); static void phone_text(void); static int over; static void over_draw(void), over_tap(float x, float y), over_key(int b), over_open(int what), update_go(void);      /* board.h: over = it is shown, not the list */
 /* What each line of the menu does, in the same order as the settings and then the actions */
@@ -369,9 +374,10 @@ static const char *const extra_help[] = { "Start at your best level, with that s
 #ifdef __ANDROID__
     "Gets the newest version of Tx3 from GitHub"
 #else
-    "Shows a code that takes your phone to the newest version"
+    "Shows a code to scan for the newest version"
 #endif
 };
+static const char *row_help(int it) { return it >= HEAD ? it == HEAD + 4 && upd_row[0] == 'U' ? upd_row : heads_help[it - HEAD] : it < O_N ? help[it] : extra_help[it - O_N]; }
 /* The effects can be tried in the menu: the last two and a half seconds of your game go round and round, with the settings as they now are */
 #define RECS 75
 static struct { int n, at, live, t; uint16_t px[RECS][320 * 240]; float part[RECS][4]; uint16_t *keep; int kw, kh; float view[4]; } rec; static int previewing; static float menu_low;
@@ -396,14 +402,14 @@ static void draw_text(void)
     if (menu && over) over_draw();
     else if (menu) {
         const float py = 10 + (previewing ? 268 * clampf(menu_low * 1.05f, 0, 1) : 0), y0 = previewing ? py + 12 : 46; box(60, py, 520, 470 - py, .01f, .01f, .06f, .86f); box(60, py, 520, 3, .2f, 1, .5f, 1);
-        if (previewing) goto rows; text(80, 18, "Tx3 " VERSION); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
-        rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at == top && top && menu_row(top - 1) >= HEAD) top--; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
-        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (i >= HEAD) { text(80, y, heads[i - HEAD]); text_out(1, .36f, .94f, 1); box(90 + strlen(heads[i - HEAD]) * 10, y + 10, 470 - strlen(heads[i - HEAD]) * 10, 1, 1, .36f, .94f, .5f); continue; } if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
+        if (previewing) goto rows; text(80, 18, page < 0 ? "Tx3 " VERSION : heads[page]); text_out(.3f, 1, .6f, 1); if (xa_off) { snprintf(s, sizeof s, "%s%s", mus_name, mus_mark ? " *" : ""); text(560 - strlen(s) * 10, 18, s); text_out(1, .8f, .3f, 1); }
+        rows:; static int top; if (menu_at < top) top = menu_at; if (menu_at >= top + ROWS) top = menu_at - ROWS + 1; if (top > MENU_N - ROWS) top = MENU_N - ROWS; if (top < 0) top = 0;
+        for (int k = top; k < top + ROWS && k < MENU_N; k++) { const int i = menu_row(k); float y = y0 + (k - top) * 21; if (y > 415) break; if (i >= HEAD) { y = y0 + 20 + (k - top) * 48; if (k == menu_at) box(66, y - 10, 508, 40, .15f, .3f, .9f, .8f); text(80, y, heads[i - HEAD]); text(540, y, ">"); text_out(1, .36f, .94f, 1); continue; } if (k == menu_at) box(66, y, 508, 20, .15f, .3f, .9f, .8f);
             text(80, y, i < O_N ? O[i].name : extra[i - O_N]);
             if (i == O_N) { snprintf(s, sizeof s, "< LEVEL %d >  %ld  x%d", best_at + 1, best_score[best_at], best_lives[best_at] ? best_lives[best_at] : 3); text(250, y, s); }
             if (i < O_N) { if (O[i].names) snprintf(s, sizeof s, "%s", O[i].names[O[i].v]); else if (!O[i].v) strcpy(s, "OFF"); else snprintf(s, sizeof s, "%d", O[i].v); text(400, y, s); }
             text_out(i >= O_N ? .5f : 1, 1, i >= O_N ? .7f : 1, k == menu_at ? 1 : .8f); }
-        { const int it = menu_row(menu_at); text(80, 427, it < O_N ? help[it] : extra_help[it - O_N]); text_out(1, .9f, .5f, 1); }
+        { const int it = menu_row(menu_at); text(80, 427, row_help(it)); text_out(1, .9f, .5f, 1); }
         if (top + ROWS < MENU_N) { text(540, 449, "more"); text_out(1, .8f, .3f, 1); }
         text(80, 449, "D-pad: change   A: choose   B: back"); text_out(.6f, .7f, 1, 1);
     }
@@ -488,9 +494,10 @@ static void rate_tune(int good)
 static void menu_do(int b)
 {
     if (over) { over_key(b); return; }
-    if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N; if (menu_row(menu_at) >= HEAD) menu_at = b == B_UP ? (menu_at + MENU_N - 1) % MENU_N : menu_at + 1;
-    if (b == B_SOUTH || b == B_START) { menu = 0; cfg_save(); }
+    if (b == B_UP) menu_at = (menu_at + MENU_N - 1) % MENU_N; if (b == B_DOWN) menu_at = (menu_at + 1) % MENU_N;
+    if (b == B_SOUTH && page >= 0) { page_go(-1); return; } if (b == B_SOUTH || b == B_START) { menu = 0; cfg_save(); }
     const int it = menu_row(menu_at); int d = b == B_LEFT ? -1 : b == B_RIGHT || b == B_EAST ? 1 : 0;
+    if (it >= HEAD) { if (d > 0) page_go(it - HEAD); return; }
     if (it == O_N && (b == B_LEFT || b == B_RIGHT)) best_at = (best_at + d + best_top + 1) % (best_top + 1);
     if (d && it < O_N) { struct opt *o = &O[it]; int n = o->max + 1; if (it == O_LOOK) use_look((o->v + d + n) % n); else { o->v = o->names ? (o->v + d + n) % n : o->v + d < 0 ? 0 : o->v + d > o->max ? o->max : o->v + d; if (it >= O_TRAILS && it <= O_SOFT) O[O_LOOK].v = CUSTOM; } if (it == O_SHARP) opts_dirty = 1; if (it == O_TURN || it == O_PAD) { if (it == O_PAD && O[O_PAD].v) O[O_TURN].v = 0; if (it == O_TURN && O[O_TURN].v) O[O_PAD].v = 0; java_do("orient", 1, O[O_TURN].v); view_snap = 1; } }
     if (b == B_EAST && (it == O_N + 1 || it == O_N + 2)) { rate_tune(it == O_N + 1); return; }
@@ -506,7 +513,7 @@ static void menu_do(int b)
 static void button(int raw, int down)
 {
     if (raw < 0) return; int b = place(raw); if (held[b] == down) return; held[b] = down;
-    if (b == B_SEL) { if (down) sel_combo = 0; else if (!sel_combo) { menu = !menu; if (!menu) cfg_save(); } return; }
+    if (b == B_SEL) { if (down) sel_combo = 0; else if (!sel_combo) { if (phone && menu && over) { over = 0; return; } if (phone && menu && page >= 0) { page_go(-1); return; } menu = !menu; if (!menu) cfg_save(); } return; }
     if (down && held[B_SEL]) { sel_combo = 1; if (b == B_START) quit = 1; if (b == B_UP) rate_tune(1); if (b == B_DOWN) rate_tune(0); if (b == B_R1 || b == B_L1) { use_look((O[O_LOOK].v % CUSTOM + (b == B_R1 ? 1 : CUSTOM - 1)) % CUSTOM); char s[40]; snprintf(s, sizeof s, "Look: %s", looks[O[O_LOOK].v]); say(s); cfg_save(); } return; }
     if (down && menu) menu_do(b);
 }
@@ -641,7 +648,7 @@ int main(int argc, char **argv)
     if (getenv("X3_LOAD")) { K.run(); K.run(); state_load(getenv("X3_LOAD")); }
     const int apart = !phone && (!tests || getenv("X3_APART")) && !getenv("X3_ONECORE") && (W.go = SDL_CreateSemaphore(0)) && (W.done = SDL_CreateSemaphore(0)) && (W.t = SDL_CreateThread(worker, "game", 0)); printf("the game runs %s\n", apart ? "on a core of its own" : "with the drawing");
     while (!quit) {
-        if (getenv("X3_SCRIPT")) script(f); events(); net_step(); if (!menu) over = 0; if (phone) tilt(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
+        if (getenv("X3_SCRIPT")) script(f); events(); net_step(); if (!menu) { over = 0; if (page >= 0 || menu_at) { page = -1; page_go(-1); } } if (phone) tilt(); Uint64 a = SDL_GetPerformanceCounter(); int steps = 0;
         if (getenv("X3_SKIP") && !f) skipping = 2400;
         if (skipping > 0) { const int o = f; menu = 0; f += skip_films(f); if (adev && o < 6 && f >= 6) SDL_PauseAudioDevice(adev, 0); SDL_GL_SwapWindow(win); if (!skipping) { printf("menu after %d steps, %.2f s\n", f, (SDL_GetPerformanceCounter() - t_log) / hz); t0 = SDL_GetPerformanceCounter(); nextf = t0; nf = ns = 0; } continue; }
         if (!menu) {
@@ -657,7 +664,7 @@ int main(int argc, char **argv)
         static int shown; const Uint64 d0 = SDL_GetPerformanceCounter(); ns += steps; { const int again = preview(); draw(again || (apart ? shown : steps) > 0); } shown = steps; const double dm = (SDL_GetPerformanceCounter() - d0) * 1000 / hz; dsum += dm;
         if (tests && getenv("X3_SAVE") && f == tests - 1) state_save(getenv("X3_SAVE"));
         if (tests && getenv("X3_BEST") && f == (tests < 800 ? tests / 2 : 300) && rs_step < 0) { best_at = best_top; restart_best(best_at); }
-        if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; const int from = atoi(getenv("X3_MENU")); for (int m = 0; m < 3; m++) { menu_at = m ? from + m : from; for (int i = 0; i < 90; i++) { SDL_Event e; while (SDL_PollEvent(&e)) {} const int a = preview(); draw(a); if (i < 89) SDL_GL_SwapWindow(win); } char s[40]; snprintf(s, sizeof s, "shots/menu%d.ppm", m); shot(s); } menu = 0; }
+        if (tests && getenv("X3_MENU") && f == tests - 1) { menu = 1; const int from = atoi(getenv("X3_MENU")); for (int m = 0; m < 3; m++) { page_go(from + m); for (int i = 0; i < 90; i++) { SDL_Event e; while (SDL_PollEvent(&e)) {} const int a = preview(); draw(a); if (i < 89) SDL_GL_SwapWindow(win); } char s[40]; snprintf(s, sizeof s, "shots/menu%d.ppm", m); shot(s); } menu = 0; }
         if (tests && f % every == 0) { char s[64]; snprintf(s, sizeof s, "shots/%05d.ppm", f); shot(s); }
         if (tests && f >= tests) break;
         const Uint64 p0 = SDL_GetPerformanceCounter(); if (apart && steps) { W.n = steps; W.f = f - steps; W.tests = tests; W.busy = 1; SDL_SemPost(W.go); }

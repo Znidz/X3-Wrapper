@@ -97,7 +97,7 @@ tr:nth-child(1) td:nth-child(2){color:#ff5cf0;text-shadow:0 0 12px #f0f}
 input{width:100%;font:inherit;font-size:1.2rem;padding:10px;background:#03030f;color:#fff;border:1px solid #4a5aa5;border-radius:8px;text-transform:uppercase}
 button{margin-top:14px;width:100%;font:inherit;font-weight:700;padding:13px;border:0;border-radius:8px;background:#4dff99;color:#00190c;cursor:pointer}
 footer{margin-top:28px;font-size:.85rem}
-</style></head><body><main>${body}<footer><a href="https://github.com/Znidz/Tx3">Get Tx3</a></footer></main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+</style></head><body><main>${body}<footer><a href="https://github.com/Znidz/X3-Wrapper">Get Tx3</a></footer></main></body></html>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'", "referrer-policy": "no-referrer" } });
 const wrong = (text) => PAGE("Tx3 scores", `<h1>Tx3</h1><p>${esc(text)}.</p><p><a href="/">The leaderboard</a></p>`, 400);
 
